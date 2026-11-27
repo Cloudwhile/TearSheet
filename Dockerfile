@@ -1,7 +1,7 @@
 # Stage 1: Build LXGW WenKai font slices + Web frontend bundle
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS web-builder
 WORKDIR /build/web
-RUN corepack enable && apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* && npm install -g pnpm@10.18.1
 COPY web/package.json web/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./

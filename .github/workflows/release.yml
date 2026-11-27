@@ -86,7 +86,7 @@ jobs:
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 10.18.1
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -134,13 +134,17 @@ jobs:
           done
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Accept Android SDK licenses
+        run: |
+          SDKM="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [[ -x "${SDKM}" ]]; then
+            yes | "${SDKM}" --licenses > /dev/null || true
+          fi
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
@@ -161,7 +165,7 @@ jobs:
           export ANDROID_KEYSTORE_PATH="${KS_FILE}"
 
           (cd android-app && pnpm install --frozen-lockfile && npx cap sync android)
-          (cd android-app/android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon)
+          (cd android-app/android && sed -i 's/\r$//' gradlew && chmod +x gradlew && ./gradlew assembleRelease --no-daemon)
 
           APK_PATH="android-app/android/app/build/outputs/apk/release/app-release.apk"
           cp "${APK_PATH}" "dist-release/TearSheet-${{ steps.vars.outputs.version }}-android-release.apk"
