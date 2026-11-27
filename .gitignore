@@ -1,0 +1,49 @@
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+server/.env
+
+# Go server build & runtime artifacts
+server/data/
+server/bin/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.txt
+
+# Web dependencies, generated font slices & bundles
+node_modules/
+web/dist/
+web/public/fonts/lxgw-wenkai/
+*.tsbuildinfo
+.vite/
+
+# Android Gradle, Capacitor sync outputs & signing keys
+android-app/android/.gradle/
+android-app/android/build/
+android-app/android/app/build/
+android-app/android/app/release/
+android-app/android/capacitor-cordova-android-plugins/build/
+android-app/android/local.properties
+android-app/android/app/src/main/assets/public/
+android-app/android/app/src/main/assets/capacitor.config.json
+*.jks
+*.keystore
+*.p12
+*.apk
+*.aab
+*.idsig
+
+# IDE & OS metadata
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+*.log
+.DS_Store
+Thumbs.db
