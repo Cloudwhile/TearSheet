@@ -1,0 +1,53 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: tearsheet-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tearsheet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tearsheet_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-tearsheet}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-tearsheet} -d $${POSTGRES_DB:-tearsheet}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  tearsheet-server:
+    image: ${TEARSHEET_IMAGE:-ghcr.io/cloudwhile/tearsheet:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: tearsheet-server
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PORT_ADDR: ":8787"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-tearsheet}:${POSTGRES_PASSWORD:-tearsheet_secret}@postgres:5432/${POSTGRES_DB:-tearsheet}?sslmode=disable"
+      DATA_DIR: "/app/data"
+      STATIC_DIR: "/app/static"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.openai.com/v1}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_MODEL: "${LLM_MODEL:-gpt-4o-mini}"
+      PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-}"
+    volumes:
+      - uploads_data:/app/data
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: tearsheet-nginx
+    restart: unless-stopped
+    depends_on:
+      - tearsheet-server
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+
+volumes:
+  pgdata:
+  uploads_data:
