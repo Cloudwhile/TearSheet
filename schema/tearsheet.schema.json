@@ -1,0 +1,223 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://tearsheet.app/schema/tearsheet.schema.json",
+  "title": "TearSheet Document",
+  "description": "落纸 (TearSheet) 单一事实源活页文档结构协议，兼容本机完整态与分享物理脱敏态",
+  "type": "object",
+  "required": ["id", "seed", "title", "stock", "blocks", "createdAt", "updatedAt"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "seed": {
+      "type": "integer",
+      "description": "驱动手绘笔迹边框、纸页微倾角与印章残墨纹理的确定性整数种子"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "subtitle": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "sheetKind": {
+      "type": "string",
+      "enum": ["checklist", "memo"]
+    },
+    "dueAt": {
+      "type": ["integer", "null"]
+    },
+    "stock": {
+      "type": "string",
+      "enum": ["lined", "grid", "dot", "receipt", "confidential_kraft"]
+    },
+    "headerStamp": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["label", "tone"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "enum": ["紧急", "采购单", "分工", "通知", "待办", "已核对", "机密"]
+        },
+        "tone": {
+          "type": "string",
+          "enum": ["red", "marker", "green", "blue"]
+        }
+      }
+    },
+    "stickers": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "anchor"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": {
+            "type": "string",
+            "enum": [
+              "pin", "star", "coffee", "cart", "clock", "book", "sparkle", "check_seal",
+              "paperclip", "bulb", "megaphone", "box_package", "key", "heart", "flag", "stubby_wave",
+              "rice_bowl", "camera", "calendar", "tag", "scissors", "lightning", "umbrella", "leaf",
+              "coin", "headphones", "pencil", "paper_plane", "bell", "lock_wax", "thumbtack", "moon",
+              "sun", "chat_note", "folder", "trophy"
+            ]
+          },
+          "anchor": {
+            "type": "string",
+            "enum": ["top-right", "bottom-right", "bottom-left", "margin-mid"]
+          }
+        }
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "type"],
+        "properties": {
+          "id": { "type": "string" },
+          "type": {
+            "type": "string",
+            "enum": ["todo", "note", "callout", "polaroid", "divider"]
+          },
+          "checked": { "type": "boolean" },
+          "checkedBy": {
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "required": ["nickname", "inkColor", "at"],
+            "properties": {
+              "nickname": { "type": "string", "maxLength": 24 },
+              "inkColor": { "type": "string", "maxLength": 32 },
+              "at": { "type": "integer" }
+            }
+          },
+          "dueAt": {
+            "type": ["integer", "null"]
+          },
+          "calloutTone": {
+            "type": "string",
+            "enum": ["yellow", "green", "pink", "blue", "orange"]
+          },
+          "spans": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind"],
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": ["text", "highlight", "circled", "redacted"]
+                },
+                "text": { "type": "string" },
+                "color": {
+                  "type": "string",
+                  "enum": ["yellow", "green", "pink", "blue", "orange"]
+                },
+                "bold": { "type": "boolean" },
+                "italic": { "type": "boolean" },
+                "underline": { "type": "boolean" },
+                "strikethrough": { "type": "boolean" },
+                "textColor": { "type": "string" },
+                "bgColor": { "type": "string" },
+                "fontSize": {
+                  "type": "string",
+                  "enum": ["sm", "normal", "lg", "xl"]
+                },
+                "masked": { "type": "boolean" },
+                "len": { "type": "integer", "minimum": 1, "maximum": 128 },
+                "piiType": {
+                  "type": "string",
+                  "enum": ["phone", "id_card", "email", "student_id", "wechat", "address", "pickup_code", "custom"]
+                },
+                "tokenRef": { "type": "string" }
+              }
+            }
+          },
+          "stamps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "label", "by", "inkColor", "seedOffset", "at"],
+              "properties": {
+                "id": { "type": "string" },
+                "label": {
+                  "type": "string",
+                  "maxLength": 16
+                },
+                "by": { "type": "string", "maxLength": 24 },
+                "inkColor": { "type": "string", "maxLength": 32 },
+                "seedOffset": { "type": "integer" },
+                "at": { "type": "integer" }
+              }
+            }
+          },
+          "image": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "localDataUrl": { "type": "string" },
+              "remoteUrl": { "type": "string" },
+              "width": { "type": "integer" },
+              "height": { "type": "integer" },
+              "caption": { "type": "string", "maxLength": 120 },
+              "filter": {
+                "type": "string",
+                "enum": ["normal", "paper_scan"]
+              },
+              "washiColor": {
+                "type": "string",
+                "enum": ["amber", "sage", "rose", "sky", "kraft"]
+              },
+              "masks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "x", "y", "w", "h"],
+                  "properties": {
+                    "id": { "type": "string" },
+                    "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "w": { "type": "number", "minimum": 0, "maximum": 1 },
+                    "h": { "type": "number", "minimum": 0, "maximum": 1 }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "shareMeta": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "shortId": { "type": "string" },
+        "shareUrl": { "type": "string" },
+        "ownerToken": { "type": "string" },
+        "expiresAt": { "type": "integer" },
+        "allowGuestAppend": { "type": "boolean" },
+        "rev": { "type": "integer" }
+      }
+    },
+    "pinnedToWidget": {
+      "type": "boolean"
+    },
+    "createdAt": {
+      "type": "integer"
+    },
+    "updatedAt": {
+      "type": "integer"
+    }
+  }
+}
