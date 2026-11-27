@@ -1,0 +1,199 @@
+@import "tailwindcss";
+@import "./paper-theme.css";
+
+@theme {
+  --color-paper-raised: var(--ll-slip);
+  --color-paper-modal: var(--ll-photo);
+  --color-action: var(--ll-red);
+  --color-action-hover: #a63421;
+  --color-collab: var(--ll-ink-you);
+  --color-danger: var(--ll-red);
+  --color-success: var(--ll-green);
+  --color-pencil-line: var(--ll-line-soft);
+}
+
+:root {
+  --ll-hit: 44px;
+  --ll-tilt-max: 2.2deg;
+  --target-size: 24px;
+
+  --ll-hi-yellow: rgba(248, 220, 76, 0.58);
+  --ll-hi-green: rgba(167, 226, 148, 0.52);
+  --ll-hi-pink: rgba(246, 178, 172, 0.52);
+  --ll-hi-blue: rgba(166, 208, 244, 0.54);
+  --ll-hi-orange: rgba(247, 184, 126, 0.54);
+}
+
+@media (pointer: coarse) {
+  :root {
+    --target-size: 44px;
+  }
+}
+
+html {
+  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
+  font-family: var(--font-hand);
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  font-family: var(--font-hand);
+  font-size-adjust: from-font;
+  overflow-wrap: break-word;
+}
+
+button,
+input,
+textarea,
+select,
+code,
+pre,
+kbd,
+samp {
+  font-family: var(--font-hand);
+}
+
+@supports not (font-size-adjust: from-font) {
+  body {
+    line-height: 1.62;
+    font-size: 1.05rem;
+  }
+}
+
+:where(a, code) {
+  overflow-wrap: anywhere;
+}
+
+img,
+video {
+  max-inline-size: 100%;
+  block-size: auto;
+}
+
+dialog:modal {
+  overscroll-behavior: contain;
+  border: none;
+  padding: 0;
+  background: transparent;
+  color: var(--ll-ink);
+  max-width: min(94vw, 38rem);
+  width: 100%;
+  margin: auto;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(26, 21, 16, 0.48);
+  backdrop-filter: blur(2px);
+}
+
+.SwipeableList {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.SwipeableList-item {
+  position: relative;
+  contain: layout style;
+}
+
+.SwipeableList-item.is-initialized .SwipeableList-track {
+  display: grid;
+  grid-template-columns: 100% 100% 100%;
+  overflow: scroll clip;
+  overscroll-behavior-x: none;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+
+.SwipeableList-item.is-initialized .SwipeableList-track::-webkit-scrollbar {
+  display: none;
+}
+
+.SwipeableList-item.is-initialized .SwipeableList-track::before,
+.SwipeableList-item.is-initialized .SwipeableList-track::after {
+  content: '';
+  scroll-snap-align: start;
+  background-color: color-mix(in srgb, var(--ll-red) 16%, transparent);
+  border-radius: 3px;
+}
+
+.SwipeableList-content {
+  position: relative;
+  z-index: 2;
+  scroll-snap-align: start;
+  background-color: transparent;
+}
+
+.SwipeableList-item.is-initialized .SwipeableList-content {
+  scroll-initial-target: nearest;
+}
+
+@keyframes ts-tear-from-left {
+  0% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  35% {
+    transform: translate3d(12px, 2px, 0) rotate(1.4deg);
+  }
+  100% {
+    transform: translate3d(34px, 6px, 0) rotate(3.1deg);
+  }
+}
+
+.ts-tearing {
+  transform-origin: left top;
+  animation: ts-tear-from-left 0.34s var(--ll-ease-settle) both;
+}
+
+.ts-todo-dragging {
+  position: relative;
+  z-index: 45;
+  background: var(--ll-paper);
+  border-radius: 4px;
+  box-shadow:
+    0 12px 26px -8px rgb(58 44 30 / 0.32),
+    0 2px 6px rgb(58 44 30 / 0.18);
+  outline: 1.5px dashed var(--ll-marker);
+  touch-action: none;
+  user-select: none;
+}
+
+:root {
+  --ts-spring: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ts-binder-cascade {
+  position: relative;
+  width: 100%;
+  transition: height 0.48s var(--ts-spring);
+}
+
+.ts-cascade-card {
+  position: absolute;
+  inset-inline: 0.35rem;
+  top: 0;
+  transform-origin: center top;
+  will-change: transform, filter;
+  transition:
+    transform 0.52s var(--ts-spring),
+    filter 0.4s var(--ts-spring);
+}
+
+.ts-cascade-card[data-stacked='true'] {
+  filter: drop-shadow(0 -2px 3.5px rgb(58 44 30 / 0.14));
+}
+
+.ts-cascade-card[data-peeking='true'] {
+  filter: drop-shadow(0 -4px 8px rgb(58 44 30 / 0.16)) drop-shadow(0 12px 18px rgb(58 44 30 / 0.18));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-binder-cascade,
+  .ts-cascade-card {
+    transition-duration: 0.12s;
+  }
+}
