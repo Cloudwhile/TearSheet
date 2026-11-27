@@ -1,0 +1,169 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+    branches:
+      - master
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    name: Web Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build LXGW WenKai WOFF2 slices
+        run: pnpm run build:fonts
+
+      - name: Run unit tests
+        run: pnpm test --run
+
+      - name: Build production bundle
+        run: pnpm run build
+
+      - name: Upload web dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+          retention-days: 3
+
+  server:
+    name: Go Server Vet, Test & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: tearsheet
+          POSTGRES_PASSWORD: tearsheet_ci
+          POSTGRES_DB: tearsheet
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tearsheet -d tearsheet"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://tearsheet:tearsheet_ci@127.0.0.1:5432/tearsheet?sslmode=disable
+      TEST_DATABASE_URL: postgres://tearsheet:tearsheet_ci@127.0.0.1:5432/tearsheet?sslmode=disable
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: server/go.sum
+
+      - name: Run go vet
+        run: go vet ./...
+
+      - name: Run integration & race tests
+        run: go test -v -race -count=1 ./...
+
+      - name: Build tearsheetd binary
+        run: CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/tearsheetd ./cmd/tearsheetd
+
+  android:
+    name: Android Debug APK
+    needs: web
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download web dist
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: android-app/pnpm-lock.yaml
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Sync Capacitor Android assets
+        working-directory: android-app
+        run: |
+          pnpm install --frozen-lockfile
+          npx cap sync android
+
+      - name: Assemble Android Debug APK
+        working-directory: android-app/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+  docker:
+    name: Docker Multi-Stage Build Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build container image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          tags: ghcr.io/cloudwhile/tearsheet:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

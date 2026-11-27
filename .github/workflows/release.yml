@@ -1,0 +1,186 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag (e.g. v1.0.0) when triggered manually'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  ghcr:
+    name: Publish Multi-Arch Image to GHCR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract OCI metadata and tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=ref,event=branch
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/master' }}
+
+      - name: Build and push image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release-assets:
+    name: Build Server Binaries & Signed Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version label
+        id: vars
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+            VER="${GITHUB_REF#refs/tags/}"
+            IS_TAG="true"
+          elif [[ -n "${{ inputs.tag }}" ]]; then
+            VER="${{ inputs.tag }}"
+            IS_TAG="true"
+          else
+            VER="dev-${GITHUB_SHA::7}"
+            IS_TAG="false"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "is_tag=${IS_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'pnpm'
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            android-app/pnpm-lock.yaml
+
+      - name: Build Web frontend & fonts
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run build:fonts
+          pnpm run build
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: server/go.sum
+
+      - name: Package cross-platform server bundles
+        run: |
+          mkdir -p dist-release
+          TARGETS=("linux:amd64" "linux:arm64" "darwin:arm64" "windows:amd64")
+          for entry in "${TARGETS[@]}"; do
+            GOOS="${entry%%:*}"
+            GOARCH="${entry##*:}"
+            STAGE="dist-release/tearsheet-${{ steps.vars.outputs.version }}-${GOOS}-${GOARCH}"
+            mkdir -p "${STAGE}"
+            EXT=""
+            if [[ "${GOOS}" == "windows" ]]; then EXT=".exe"; fi
+            (cd server && CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" go build -trimpath -ldflags="-s -w" -o "../${STAGE}/tearsheetd${EXT}" ./cmd/tearsheetd)
+            cp -r web/dist "${STAGE}/static"
+            cp server/.env.example "${STAGE}/.env.example"
+            cp LICENSE README.md "${STAGE}/"
+            if [[ "${GOOS}" == "windows" ]]; then
+              (cd dist-release && zip -rq "tearsheet-${{ steps.vars.outputs.version }}-${GOOS}-${GOARCH}.zip" "tearsheet-${{ steps.vars.outputs.version }}-${GOOS}-${GOARCH}")
+            else
+              tar -C dist-release -czf "dist-release/tearsheet-${{ steps.vars.outputs.version }}-${GOOS}-${GOARCH}.tar.gz" "tearsheet-${{ steps.vars.outputs.version }}-${GOOS}-${GOARCH}"
+            fi
+            rm -rf "${STAGE}"
+          done
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Signed Android Release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [[ -z "${ANDROID_KEYSTORE_BASE64}" ]]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is required for signed release APK builds."
+            exit 1
+          fi
+          KS_FILE="${RUNNER_TEMP}/tearsheet-release.jks"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 --decode > "${KS_FILE}"
+          export ANDROID_KEYSTORE_PATH="${KS_FILE}"
+
+          (cd android-app && pnpm install --frozen-lockfile && npx cap sync android)
+          (cd android-app/android && chmod +x gradlew && ./gradlew assembleRelease --no-daemon)
+
+          APK_PATH="android-app/android/app/build/outputs/apk/release/app-release.apk"
+          cp "${APK_PATH}" "dist-release/TearSheet-${{ steps.vars.outputs.version }}-android-release.apk"
+          rm -f "${KS_FILE}"
+
+      - name: Generate SHA256 checksums
+        working-directory: dist-release
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-bundle-${{ steps.vars.outputs.version }}
+          path: dist-release/*
+
+      - name: Publish GitHub Release
+        if: steps.vars.outputs.is_tag == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.vars.outputs.version }}
+          generate_release_notes: true
+          files: dist-release/*
