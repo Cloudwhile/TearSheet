@@ -1,0 +1,228 @@
+package app.tearsheet.memo.plugins;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.util.Base64;
+
+import com.getcapacitor.JSArray;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import com.google.mlkit.vision.common.InputImage;
+import com.google.mlkit.vision.text.Text;
+import com.google.mlkit.vision.text.TextRecognition;
+import com.google.mlkit.vision.text.TextRecognizer;
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+
+import app.tearsheet.memo.widget.TearSheetWidgetProvider;
+import app.tearsheet.memo.widget.WidgetSheetStore;
+
+/**
+ * TearSheet Custom Native Plugin:
+ * 1) Android System Share Intent (`ACTION_SEND` text & image) silent ingestion;
+ * 2) Bundled GMS-free Offline Chinese ML Kit Text Recognition (`com.google.mlkit:text-recognition-chinese`);
+ * 3) Bidirectional Home-Screen AppWidget state bridge (`WidgetSheetStore`).
+ */
+@CapacitorPlugin(name = "TearSheetNative")
+public class TearSheetNativePlugin extends Plugin {
+
+    private static volatile JSObject pendingSharePayload = null;
+    private static volatile TearSheetNativePlugin activeInstance = null;
+
+    @Override
+    public void load() {
+        super.load();
+        activeInstance = this;
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+        }
+        super.handleOnDestroy();
+    }
+
+    public static void captureIncomingShareIntent(Context context, Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        String type = intent.getType();
+        if (!Intent.ACTION_SEND.equals(action) || type == null) return;
+
+        JSObject payload = new JSObject();
+        payload.put("hasShare", true);
+        payload.put("mimeType", type);
+
+        if (type.startsWith("text/")) {
+            String sharedText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (sharedText != null && !sharedText.trim().isEmpty()) {
+                payload.put("text", sharedText.trim());
+            } else {
+                return;
+            }
+        } else if (type.startsWith("image/")) {
+            @SuppressWarnings("deprecation")
+            Uri imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (imageUri == null) return;
+            String dataUrl = readUriAsScaledJpegDataUrl(context.getApplicationContext(), imageUri);
+            if (dataUrl == null) return;
+            payload.put("imageDataUrl", dataUrl);
+            String extraText = intent.getStringExtra(Intent.EXTRA_TEXT);
+            if (extraText != null && !extraText.trim().isEmpty()) {
+                payload.put("text", extraText.trim());
+            }
+        } else {
+            return;
+        }
+
+        // Clear action so configuration changes don't re-trigger duplicate ingestion
+        intent.setAction(Intent.ACTION_MAIN);
+
+        TearSheetNativePlugin inst = activeInstance;
+        if (inst != null && inst.hasListeners("shareIntentReceived")) {
+            inst.notifyListeners("shareIntentReceived", payload);
+        } else {
+            pendingSharePayload = payload;
+        }
+    }
+
+    private static String readUriAsScaledJpegDataUrl(Context context, Uri uri) {
+        ContentResolver resolver = context.getContentResolver();
+        try (InputStream in = resolver.openInputStream(uri)) {
+            if (in == null) return null;
+            Bitmap decoded = BitmapFactory.decodeStream(in);
+            if (decoded == null) return null;
+
+            int w = decoded.getWidth();
+            int h = decoded.getHeight();
+            int maxDim = Math.max(w, h);
+            Bitmap target = decoded;
+            if (maxDim > 1280) {
+                float scale = 1280f / maxDim;
+                target = Bitmap.createScaledBitmap(
+                    decoded,
+                    Math.max(1, Math.round(w * scale)),
+                    Math.max(1, Math.round(h * scale)),
+                    true
+                );
+            }
+
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            // Compressing via Bitmap strips original EXIF tags natively on Android as well
+            target.compress(Bitmap.CompressFormat.JPEG, 86, bos);
+            String b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+            return "data:image/jpeg;base64," + b64;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    @PluginMethod
+    public void consumePendingShare(PluginCall call) {
+        JSObject item = pendingSharePayload;
+        pendingSharePayload = null;
+        if (item == null) {
+            JSObject empty = new JSObject();
+            empty.put("hasShare", false);
+            call.resolve(empty);
+            return;
+        }
+        call.resolve(item);
+    }
+
+    @PluginMethod
+    public void recognizeTextOffline(PluginCall call) {
+        String dataUrl = call.getString("imageDataUrl", "");
+        if (dataUrl == null || dataUrl.isEmpty()) {
+            call.reject("imageDataUrl is required");
+            return;
+        }
+        int comma = dataUrl.indexOf(',');
+        String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
+
+        try {
+            byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+            Bitmap bmp = BitmapFactory.decodeByteArray(raw, 0, raw.length);
+            if (bmp == null) {
+                call.reject("failed to decode bitmap for offline OCR");
+                return;
+            }
+
+            InputImage image = InputImage.fromBitmap(bmp, 0);
+            TextRecognizer recognizer = TextRecognition.getClient(
+                new ChineseTextRecognizerOptions.Builder().build()
+            );
+
+            recognizer.process(image)
+                .addOnSuccessListener(visionText -> {
+                    JSObject res = new JSObject();
+                    res.put("text", visionText.getText());
+                    JSArray blocks = new JSArray();
+                    for (Text.TextBlock tb : visionText.getTextBlocks()) {
+                        JSObject b = new JSObject();
+                        b.put("text", tb.getText());
+                        blocks.put(b);
+                    }
+                    res.put("blocks", blocks);
+                    recognizer.close();
+                    call.resolve(res);
+                })
+                .addOnFailureListener(err -> {
+                    recognizer.close();
+                    call.reject("offline Chinese OCR failed: " + err.getMessage());
+                });
+        } catch (Exception e) {
+            call.reject("offline OCR exception: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void syncPinnedWidgetSheet(PluginCall call) {
+        String sheetJson = call.getString("sheetJson", "");
+        String serverBaseUrl = call.getString("serverBaseUrl", "");
+        if (sheetJson == null || sheetJson.isEmpty()) {
+            call.reject("sheetJson is required");
+            return;
+        }
+        Context ctx = getContext();
+        WidgetSheetStore.savePinnedSheet(ctx, sheetJson, serverBaseUrl);
+        TearSheetWidgetProvider.refreshAllWidgets(ctx);
+
+        JSObject out = new JSObject();
+        out.put("synced", true);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void consumeWidgetLocalDeltas(PluginCall call) {
+        JSONArray drained = WidgetSheetStore.drainLocalWebviewDeltas(getContext());
+        JSArray arr = new JSArray();
+        for (int i = 0; i < drained.length(); i++) {
+            JSONObject obj = drained.optJSONObject(i);
+            if (obj != null) {
+                JSObject item = new JSObject();
+                item.put("opId", obj.optString("opId"));
+                item.put("sheetId", obj.optString("sheetId"));
+                item.put("blockId", obj.optString("blockId"));
+                item.put("checked", obj.optBoolean("checked", false));
+                item.put("at", obj.optLong("at", 0L));
+                arr.put(item);
+            }
+        }
+        JSObject res = new JSObject();
+        res.put("deltas", arr);
+        call.resolve(res);
+    }
+}

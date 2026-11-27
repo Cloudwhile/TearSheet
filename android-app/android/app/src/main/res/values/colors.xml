@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#A8C8BB</color>
+    <color name="colorPrimaryDark">#A8C8BB</color>
+    <color name="colorAccent">#DF6B3C</color>
+    <color name="ll_desk_sage">#A8C8BB</color>
+    <color name="ll_paper_cream">#F8F5EE</color>
+</resources>

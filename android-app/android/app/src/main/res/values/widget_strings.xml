@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_desc">落纸手绘活页清单（桌面直接勾选并通过 WorkManager 双向同步）</string>
+</resources>
