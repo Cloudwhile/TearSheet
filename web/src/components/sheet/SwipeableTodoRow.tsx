@@ -1,7 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { Block, StampMark } from '@/types/sheet';
-import { spanCharLength } from '@/lib/ink/spanRangeStyler';
-import { HandCheckbox, InlineSpanView, RubberStamp } from '@/components/ink/PaperPrimitives';
+import type { Block, Span, StampMark } from '@/types/sheet';
+import {
+  isScreenEdgeSwipeOrigin,
+  registerBackHandler,
+} from '@/lib/native/backNavigation';
+import { HandCheckbox, RubberStamp } from '@/components/ink/PaperPrimitives';
 import {
   DeadlinePopover,
   dispatchExclusiveOverlay,
@@ -9,6 +12,12 @@ import {
 } from './DeadlinePopover';
 import { CustomStampBar } from './CustomStampBar';
 import { StampImagePreviewDialog } from './StampImagePreviewDialog';
+import {
+  RichBlockEditor,
+  type CaretPlacementTarget,
+  type RichBlockEditorHandle,
+  type RichEditorSelectionInfo,
+} from './RichBlockEditor';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Paper } from '@/components/ui/paper';
@@ -22,6 +31,16 @@ interface SwipeableTodoRowProps {
   seed: number;
   editable: boolean;
   canPeekRedacted: boolean;
+  isEditing?: boolean;
+  initialCaret?: CaretPlacementTarget;
+  onRegisterEditorHandle?: (blockId: string, handle: RichBlockEditorHandle | null) => void;
+  onRequestStartEdit?: (placement: CaretPlacementTarget) => void;
+  onChangeSpans?: (nextSpans: Span[]) => void;
+  onExitEdit?: (finalSpans: Span[]) => void;
+  onEditorSelectionChange?: (info: RichEditorSelectionInfo) => void;
+  onEnterSplit?: (beforeSpans: Span[], afterSpans: Span[]) => void;
+  onEmptyEnter?: () => void;
+  onBackspaceAtStart?: (currentSpans: Span[]) => void;
   leadMinutes?: number;
   onChangeLeadMinutes?: (mins: number) => void;
   isDragging?: boolean;
@@ -37,14 +56,6 @@ interface SwipeableTodoRowProps {
   onStamp: (label: string, color?: string, imageDataUrl?: string) => void;
   canRemoveStamp?: (stamp: StampMark) => boolean;
   onRemoveStamp?: (stampId: string) => void;
-  onEditPlainText?: (newText: string) => void;
-  onInputTextSelect?: (
-    blockId: string,
-    start: number,
-    end: number,
-    selectedText: string,
-    rect: DOMRect,
-  ) => void;
 }
 
 const SwipeableTodoRowImpl = function SwipeableTodoRow({
@@ -52,6 +63,16 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
   seed,
   editable,
   canPeekRedacted,
+  isEditing = false,
+  initialCaret,
+  onRegisterEditorHandle,
+  onRequestStartEdit,
+  onChangeSpans,
+  onExitEdit,
+  onEditorSelectionChange,
+  onEnterSplit,
+  onEmptyEnter,
+  onBackspaceAtStart,
   leadMinutes,
   onChangeLeadMinutes,
   isDragging = false,
@@ -67,11 +88,7 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
   onStamp,
   canRemoveStamp,
   onRemoveStamp,
-  onEditPlainText,
-  onInputTextSelect,
 }: SwipeableTodoRowProps) {
-  const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pressOriginRef = useRef<{ pointerId: number; pointerType: string; x: number; y: number } | null>(null);
   const swipeStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -81,8 +98,6 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
 
   const [trayOpen, setTrayOpen] = useState(false);
   const [deadlineOpen, setDeadlineOpen] = useState(false);
-  const [editingText, setEditingText] = useState(false);
-  const [draftText, setDraftText] = useState('');
   const [swipeDx, setSwipeDx] = useState(0);
   const [inspectingStamp, setInspectingStamp] = useState<StampMark | null>(null);
   const traySourceId = `tray:${block.id}`;
@@ -98,6 +113,14 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
     return () => window.removeEventListener(EXCLUSIVE_OVERLAY_EVENT, onExclusiveOverlay);
   }, [traySourceId]);
 
+  useEffect(() => {
+    if (!trayOpen) return;
+    return registerBackHandler(50, () => {
+      setTrayOpen(false);
+      return true;
+    });
+  }, [trayOpen]);
+
   const plainSummary = (block.spans ?? [])
     .map((s) => (s.kind === 'redacted' || s.masked ? '[隐私胶带]' : s.text ?? ''))
     .join('');
@@ -106,25 +129,36 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
   anyDraggingRef.current = anyDragging;
 
   useEffect(() => {
-    if (anyDragging && swipeDx !== 0) {
+    if ((anyDragging || isEditing) && swipeDx !== 0) {
       setSwipeDx(0);
     }
-  }, [anyDragging, swipeDx]);
+  }, [anyDragging, isEditing, swipeDx]);
 
-  const cancelLongPress = () => {
-    if (longPressTimerRef.current) {
-      clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-    pressOriginRef.current = null;
+  const hasActiveDomSelection = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    const sel = window.getSelection();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
   };
 
-  useEffect(() => cancelLongPress, []);
-
   const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!editable || !onDelete || editingText || anyDraggingRef.current) return;
+    if (
+      !editable ||
+      !onDelete ||
+      isEditing ||
+      anyDraggingRef.current ||
+      hasActiveDomSelection() ||
+      isScreenEdgeSwipeOrigin(e.clientX)
+    ) {
+      return;
+    }
     const target = e.target as HTMLElement;
-    if (target.closest('button, input, textarea, [data-selection-tooltip]')) return;
+    if (
+      target.closest(
+        'button, input, textarea, [contenteditable="true"], [data-selection-tooltip]',
+      )
+    ) {
+      return;
+    }
     swipeStateRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -135,7 +169,12 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
 
   const handleTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const st = swipeStateRef.current;
-    if (!st || st.pointerId !== e.pointerId || anyDraggingRef.current) return;
+    if (!st || st.pointerId !== e.pointerId || anyDraggingRef.current || isEditing) return;
+    if (hasActiveDomSelection()) {
+      swipeStateRef.current = null;
+      if (swipeDx !== 0) setSwipeDx(0);
+      return;
+    }
     const dx = e.clientX - st.startX;
     const dy = e.clientY - st.startY;
     if (st.axis === null) {
@@ -143,9 +182,8 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
         st.axis = 'v';
         return;
       }
-      if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+      if (dx < -22 && Math.abs(dx) > Math.abs(dy) * 1.7) {
         st.axis = 'h';
-        cancelLongPress();
       } else {
         return;
       }
@@ -170,78 +208,18 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
     }
   };
 
-  const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>, immediate = false) => {
-    if (!editable || !onStartDragReorder || editingText) return;
-    const target = e.target as HTMLElement;
-    if (!immediate && target.closest('button, input, textarea, label, [data-selection-tooltip]')) {
-      return;
+  const handleGripPointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!editable || !onStartDragReorder) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (isEditing) {
+      (document.activeElement as HTMLElement | null)?.blur?.();
     }
-    // Check if user already has an active text selection inside this row; don't hijack selection handles
-    const sel = window.getSelection();
-    if (!immediate && sel && !sel.isCollapsed) return;
-
-    cancelLongPress();
-    const pid = e.pointerId;
-    const pType = e.pointerType || 'touch';
-    const startX = e.clientX;
-    const startY = e.clientY;
-    pressOriginRef.current = { pointerId: pid, pointerType: pType, x: startX, y: startY };
-
-    if (immediate) {
-      e.preventDefault();
-      e.stopPropagation();
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(14);
-      }
-      onStartDragReorder(block.id, pType, startY);
-      return;
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(14);
     }
-
-    longPressTimerRef.current = setTimeout(() => {
-      longPressTimerRef.current = null;
-      if (!pressOriginRef.current) return;
-      const activeSel = window.getSelection();
-      if (activeSel && !activeSel.isCollapsed) return;
-      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-        navigator.vibrate(18);
-      }
-      onStartDragReorder(block.id, pType, startY);
-    }, 260);
+    onStartDragReorder(block.id, e.pointerType || 'touch', e.clientY);
   };
-
-  const handleRowPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const origin = pressOriginRef.current;
-    if (!origin || origin.pointerId !== e.pointerId) return;
-    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) {
-      cancelLongPress();
-    }
-  };
-
-  const startInlineEdit = () => {
-    if (!editable || !onEditPlainText) return;
-    const hasRedacted = (block.spans ?? []).some((s) => s.kind === 'redacted' || s.masked);
-    if (hasRedacted) return;
-    setDraftText(plainSummary);
-    setEditingText(true);
-    setTrayOpen(false);
-  };
-
-  const commitInlineEdit = () => {
-    setEditingText(false);
-    if (draftText.trim() && draftText !== plainSummary) {
-      onEditPlainText?.(draftText.trim());
-    }
-  };
-
-  // Build spans with cumulative character offsets for exact selection range styling
-  let runningOffset = 0;
-  const spansWithOffsets = (block.spans ?? []).map((sp) => {
-    const len = spanCharLength(sp);
-    const start = runningOffset;
-    const end = runningOffset + len;
-    runningOffset = end;
-    return { sp, start, end };
-  });
 
   const itemStyle: React.CSSProperties | undefined = isDragging
     ? { transform: `translate3d(0, ${dragTranslateY}px, 0) scale(1.02) rotate(-0.4deg)` }
@@ -285,10 +263,6 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
         )}
 
         <div
-          onPointerDown={(e) => handleRowPointerDown(e, false)}
-          onPointerMove={handleRowPointerMove}
-          onPointerUp={cancelLongPress}
-          onPointerCancel={cancelLongPress}
           style={
             swipeDx !== 0
               ? { transform: `translate3d(${swipeDx}px, 0, 0)` }
@@ -299,16 +273,16 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
           }`}
         >
           <div className="flex items-start gap-1">
-            {/* Subtle Long-Press / Drag Grip Handle */}
+            {/* Dedicated Drag Grip Handle (`⋮⋮`) — sole drag trigger so text taps & native long-press selection never conflict */}
             {editable && onStartDragReorder && (
               <button
                 type="button"
                 tabIndex={-1}
-                aria-label={`长按或按住拖动排序：${plainSummary}`}
-                title="长按整行或按住此处上下拖动到任意位置"
-                onPointerDown={(e) => handleRowPointerDown(e as unknown as React.PointerEvent<HTMLDivElement>, true)}
+                aria-label={`按住上下拖动排序：${plainSummary || '待办条目'}`}
+                title="按住此处上下拖动排序"
+                onPointerDown={handleGripPointerDown}
                 onContextMenu={(e) => e.preventDefault()}
-                className="mt-1.5 inline-flex min-h-9 w-7 shrink-0 touch-none select-none cursor-grab items-center justify-center rounded-xs text-pencil-mark/80 hover:text-ink active:cursor-grabbing"
+                className="-ms-1 mt-0.5 inline-flex min-h-11 w-8 shrink-0 touch-none select-none cursor-grab items-center justify-center rounded-xs text-pencil-mark/80 hover:text-ink active:cursor-grabbing"
               >
                 <Icon name="grip-vertical" size={16} seed={`grip:${seed}`} />
               </button>
@@ -324,56 +298,34 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
             )}
 
             <div className="min-w-0 flex-1 pt-2">
-              <div
-                data-block-id={block.id}
+              <RichBlockEditor
+                ref={(handle) => onRegisterEditorHandle?.(block.id, handle)}
+                blockId={block.id}
+                spans={block.spans ?? []}
+                seed={seed}
+                editable={editable}
+                canPeekRedacted={canPeekRedacted}
+                isEditing={isEditing}
+                multiline={false}
+                placeholder="输入待办事项…"
+                ariaLabel="编辑待办文字"
+                initialCaret={initialCaret}
+                onRequestStartEdit={(placement) => {
+                  setTrayOpen(false);
+                  onRequestStartEdit?.(placement);
+                }}
+                onChangeSpans={(nextSpans) => onChangeSpans?.(nextSpans)}
+                onExitEdit={(finalSpans) => onExitEdit?.(finalSpans)}
+                onSelectionOrMarksChange={onEditorSelectionChange}
+                onEnterSplit={onEnterSplit}
+                onEmptyEnter={onEmptyEnter}
+                onBackspaceAtStart={onBackspaceAtStart}
                 className={`font-hand text-[17px] leading-7 ${
-                  block.checked
+                  block.checked && !isEditing
                     ? 'text-ink-muted line-through decoration-pencil-mark decoration-2'
                     : 'text-ink'
                 }`}
-                onDoubleClick={startInlineEdit}
-              >
-                {editingText ? (
-                  <input
-                    type="text"
-                    autoFocus
-                    value={draftText}
-                    onChange={(e) => setDraftText(e.target.value)}
-                    onSelect={(e) => {
-                      const el = e.currentTarget;
-                      const s = el.selectionStart ?? 0;
-                      const end = el.selectionEnd ?? 0;
-                      if (end > s && onInputTextSelect) {
-                        onInputTextSelect(
-                          block.id,
-                          s,
-                          end,
-                          el.value.slice(s, end),
-                          el.getBoundingClientRect(),
-                        );
-                      }
-                    }}
-                    onBlur={commitInlineEdit}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') commitInlineEdit();
-                      if (e.key === 'Escape') setEditingText(false);
-                    }}
-                    aria-label="编辑待办文字"
-                    className="w-full border-b border-ink-you bg-transparent py-0.5 font-hand text-[17px] text-ink focus:outline-none"
-                  />
-                ) : (
-                  spansWithOffsets.map(({ sp, start, end }, idx) => (
-                    <InlineSpanView
-                      key={idx}
-                      span={sp}
-                      seed={seed + idx * 17}
-                      canPeekRedacted={canPeekRedacted}
-                      charStart={start}
-                      charEnd={end}
-                    />
-                  ))
-                )}
-              </div>
+              />
 
               {/* Per-Task Independent Deadline Chip (always shown if set, or while tray/popover is open) */}
               {(Boolean(block.dueAt) || trayOpen || deadlineOpen) && onChangeDueAt && (
@@ -403,6 +355,9 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                 <button
                   type="button"
                   onClick={() => {
+                    if (isEditing) {
+                      (document.activeElement as HTMLElement | null)?.blur?.();
+                    }
                     setTrayOpen((prev) => {
                       const next = !prev;
                       if (next) {
@@ -414,7 +369,7 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                   }}
                   aria-expanded={trayOpen}
                   aria-label={`展开任务工具栏：${plainSummary}`}
-                  title="设置截止时间 / 改字 / 盖章 / 删除（选中文字可直接弹出样式框）"
+                  title="设置截止时间 / 改字 / 盖章 / 删除"
                   className={`inline-flex min-h-11 min-w-9 cursor-pointer items-center justify-center rounded transition-colors ${
                     trayOpen
                       ? 'bg-hi-select text-ink'
@@ -488,16 +443,18 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                   </div>
                 )}
 
-              {editable && (onEditPlainText || onDelete) && (
+              {editable && (onRequestStartEdit || onDelete) && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-dashed border-pencil-mark/50 pt-1.5">
-                  {onEditPlainText &&
-                  !(block.spans ?? []).some((s) => s.kind === 'redacted' || s.masked) ? (
+                  {onRequestStartEdit ? (
                     <Button
                       type="button"
                       variant="outline"
                       size="xs"
                       seed={`edit-btn:${seed}`}
-                      onClick={startInlineEdit}
+                      onClick={() => {
+                        setTrayOpen(false);
+                        onRequestStartEdit('end');
+                      }}
                     >
                       <Icon name="pencil" size={12} />
                       编辑文字

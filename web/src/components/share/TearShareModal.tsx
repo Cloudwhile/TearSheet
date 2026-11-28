@@ -18,6 +18,7 @@ import {
   getPublicServerOrigin,
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
+import { registerBackHandler } from '@/lib/native/backNavigation';
 import {
   saveImageToAndroidGallery,
   shareImageNatively,
@@ -113,6 +114,14 @@ export function TearShareModal({
       setConfirmRevoke(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !confirmRevoke) return;
+    return registerBackHandler(105, () => {
+      setConfirmRevoke(false);
+      return true;
+    });
+  }, [confirmRevoke, open]);
 
   // Clear stale exported long PNG & transient states whenever sheet content or active link changes
   useEffect(() => {

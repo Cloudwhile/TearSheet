@@ -1,4 +1,5 @@
 import React, { useEffect, useRef } from 'react';
+import { isScreenEdgeSwipeOrigin } from '@/lib/native/backNavigation';
 import { createSeededRng } from '@/lib/ink/seededInk';
 import { Fastener, Paper } from '@/components/ui/paper';
 import { Icon } from '@/components/ui/icon';
@@ -98,9 +99,33 @@ export function TopPerforationPullZone({
     dir: null,
   });
 
+  const clearDomTearTransformNow = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    latestGestureRef.current = { dx: 0, dy: 0, width: 240, dir: null };
+    const targetEl = pullTargetRef?.current;
+    if (targetEl) {
+      targetEl.style.transform = '';
+      targetEl.style.transformOrigin = '';
+      targetEl.style.transition = '';
+    }
+    const barEl = progressFillRef.current;
+    if (barEl) {
+      barEl.style.transform = 'scaleX(0)';
+      barEl.style.opacity = '0';
+    }
+    const scEl = scissorsLeadRef.current;
+    if (scEl) {
+      scEl.style.transform = '';
+      scEl.style.transition = '';
+    }
+  };
+
   useEffect(() => {
     return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      clearDomTearTransformNow();
     };
   }, []);
 
@@ -193,6 +218,7 @@ export function TopPerforationPullZone({
         }
       }}
       onPointerDown={(e) => {
+        if (isScreenEdgeSwipeOrigin(e.clientX)) return;
         const rect = e.currentTarget.getBoundingClientRect();
         startRef.current = {
           id: e.pointerId,
@@ -234,7 +260,7 @@ export function TopPerforationPullZone({
       onPointerUp={(e) => {
         const st = startRef.current;
         startRef.current = null;
-        scheduleDomTearPreview(0, 0, 240, null);
+        clearDomTearTransformNow();
         if (!st) return;
 
         const dx = e.clientX - st.x;
@@ -256,7 +282,7 @@ export function TopPerforationPullZone({
       }}
       onPointerCancel={() => {
         startRef.current = null;
-        scheduleDomTearPreview(0, 0, 240, null);
+        clearDomTearTransformNow();
       }}
       className="group relative -mx-1 mb-2.5 flex cursor-grab touch-none select-none items-center gap-2 py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:cursor-grabbing"
     >

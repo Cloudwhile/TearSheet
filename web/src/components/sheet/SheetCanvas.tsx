@@ -1,18 +1,24 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
-import type { Block, PaperStock, SheetKind, StampMark, TearSheet } from '@/types/sheet';
+import type { Block, PaperStock, SheetKind, Span, StampMark, TearSheet } from '@/types/sheet';
 import { pencilDividerPath } from '@/lib/ink/seededInk';
 import {
   applyStylePatchToRange,
-  spanCharLength,
+  inspectMarksInPlainRange,
+  isSpansCompletelyEmpty,
+  isSpansVisuallyEmpty,
+  mergeSpanLists,
+  totalLogicalLength,
   type SpanStylePatch,
 } from '@/lib/ink/spanRangeStyler';
 import { pickNativeImageForApp } from '@/lib/native/nativeBridge';
-import { registerBackHandler } from '@/lib/native/backNavigation';
+import {
+  NATIVE_IME_HIDDEN_EVENT,
+  registerBackHandler,
+} from '@/lib/native/backNavigation';
 import { sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
 import { SHEET_BG_PRESETS } from '@/lib/theme/workspaceTheme';
 import {
-  InlineSpanView,
   PolaroidFrame,
   RubberStamp,
   StickerDecoration,
@@ -34,7 +40,14 @@ import {
 } from '@/lib/relay/relayClient';
 import { SwipeableTodoRow } from './SwipeableTodoRow';
 import {
+  RichBlockEditor,
+  type CaretPlacementTarget,
+  type RichBlockEditorHandle,
+  type RichEditorSelectionInfo,
+} from './RichBlockEditor';
+import {
   SelectionStyleTooltip,
+  type ActiveEditorToolbarSession,
   type ActiveTextSelection,
 } from './SelectionStyleTooltip';
 import {
@@ -98,12 +111,18 @@ function setAndroidSuppressFloatingTextMenu(suppress: boolean): void {
   }
 }
 
+/**
+ * Resolves a DOM selection boundary inside a static `[data-block-id]` container into plain
+ * character offset, gracefully handling both text-node boundaries and element-level boundaries
+ * (such as Android "Select All" or double/triple-tap where `node` is `blockEl` or `<Annotate>`).
+ */
 function computeCharOffsetInBlock(
   blockEl: HTMLElement,
   node: Node,
   nodeOffset: number,
 ): number | null {
   if (!blockEl.contains(node)) return null;
+
   let el: HTMLElement | null =
     node.nodeType === Node.ELEMENT_NODE
       ? (node as HTMLElement)
@@ -112,18 +131,55 @@ function computeCharOffsetInBlock(
   while (el && el !== blockEl && !el.hasAttribute('data-char-start')) {
     el = el.parentElement;
   }
-  if (!el || !el.hasAttribute('data-char-start')) return null;
 
-  const base = Number(el.getAttribute('data-char-start') ?? 0);
-  const range = document.createRange();
-  range.selectNodeContents(el);
-  try {
-    range.setEnd(node, nodeOffset);
-  } catch {
-    return base;
+  if (el && el.hasAttribute('data-char-start')) {
+    const base = Number(el.getAttribute('data-char-start') ?? 0);
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    try {
+      range.setEnd(node, nodeOffset);
+    } catch {
+      return base;
+    }
+    return base + Array.from(range.toString()).length;
   }
-  return base + Array.from(range.toString()).length;
+
+  // Fallback when boundary sits directly on `blockEl` or a wrapper outside `[data-char-start]`
+  if (node.nodeType === Node.ELEMENT_NODE) {
+    const containerEl = node as HTMLElement;
+    const prefixRange = document.createRange();
+    prefixRange.selectNodeContents(blockEl);
+    try {
+      prefixRange.setEnd(containerEl, Math.min(nodeOffset, containerEl.childNodes.length));
+    } catch {
+      return 0;
+    }
+    const spanNodes = Array.from(blockEl.querySelectorAll<HTMLElement>('[data-char-start]'));
+    let maxEnd = 0;
+    for (const spNode of spanNodes) {
+      if (prefixRange.intersectsNode(spNode)) {
+        const endAttr = Number(spNode.getAttribute('data-char-end') ?? 0);
+        if (endAttr > maxEnd) maxEnd = endAttr;
+      }
+    }
+    return maxEnd;
+  }
+
+  return null;
 }
+
+type ActiveEditTarget =
+  | {
+      kind: 'block';
+      blockId: string;
+      caret: CaretPlacementTarget;
+    }
+  | {
+      kind: 'meta';
+      field: 'title' | 'subtitle' | 'caption';
+      label: string;
+      blockId?: string;
+    };
 
 export function SheetCanvas({
   sheet,
@@ -149,11 +205,22 @@ export function SheetCanvas({
   const sheetRootRef = useRef<HTMLDivElement | null>(null);
   const sheetAnimWrapRef = useRef<HTMLDivElement | null>(null);
   const listContainerRef = useRef<HTMLUListElement | null>(null);
+  const subtitleInputRef = useRef<HTMLInputElement | null>(null);
+  const blockEditorHandlesRef = useRef<Map<string, RichBlockEditorHandle>>(new Map());
+  const blankZoneTapRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    wasEditingOnDown: boolean;
+    moved: boolean;
+  } | null>(null);
 
   const [newEntryText, setNewEntryText] = useState('');
   const [liveStatus, setLiveStatus] = useState('');
-  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
-  const [noteDraft, setNoteDraft] = useState('');
+  const [activeEdit, setActiveEdit] = useState<ActiveEditTarget | null>(null);
+  const activeEditRef = useRef<ActiveEditTarget | null>(null);
+  activeEditRef.current = activeEdit;
+  const [editorSelInfo, setEditorSelInfo] = useState<RichEditorSelectionInfo | null>(null);
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
   const [pendingDeleteBlock, setPendingDeleteBlock] = useState<{
     block: Block;
@@ -161,6 +228,52 @@ export function SheetCanvas({
     description: string;
     preview: string;
   } | null>(null);
+
+  const registerEditorHandle = useCallback(
+    (blockId: string, handle: RichBlockEditorHandle | null) => {
+      if (handle) {
+        blockEditorHandlesRef.current.set(blockId, handle);
+      } else {
+        blockEditorHandlesRef.current.delete(blockId);
+      }
+    },
+    [],
+  );
+
+  const finishActiveEdit = useCallback(() => {
+    const cur = activeEditRef.current;
+    if (cur?.kind === 'block') {
+      const handle = blockEditorHandlesRef.current.get(cur.blockId);
+      if (handle) {
+        handle.blurEditor();
+      }
+    }
+    if (typeof document !== 'undefined') {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && sheetRootRef.current?.contains(activeEl)) {
+        activeEl.blur();
+      }
+    }
+    setActiveEdit(null);
+    setEditorSelInfo(null);
+    window.getSelection()?.removeAllRanges();
+  }, []);
+
+  // Reset transient editing state when switching between different sheets
+  useEffect(() => {
+    setActiveEdit(null);
+    setEditorSelInfo(null);
+    setActiveSelection(null);
+  }, [sheet.id]);
+
+  // Coordinate Android native floating [Paste / Select All / Copy] ActionMode:
+  // Always ALLOW native floating menu while actively editing any field or rich block!
+  useEffect(() => {
+    if (activeEdit) {
+      setAndroidSuppressFloatingTextMenu(false);
+      setActiveSelection((prev) => (prev === null ? prev : null));
+    }
+  }, [activeEdit]);
 
   const requestDeleteBlock = useCallback((targetBlock: Block) => {
     const plain = (targetBlock.spans ?? [])
@@ -194,10 +307,10 @@ export function SheetCanvas({
   }, []);
 
   useEffect(() => {
-    if (activeSelection) {
+    if (activeSelection || activeEdit) {
       dispatchExclusiveOverlay('selection-style-tooltip');
     }
-  }, [activeSelection]);
+  }, [activeEdit, activeSelection]);
 
   useEffect(() => {
     const onExclusive = (ev: Event) => {
@@ -239,7 +352,7 @@ export function SheetCanvas({
   const allDone = !isMemoMode && todoBlocks.length > 0 && doneCount === todoBlocks.length;
 
   const inspectDomSelection = useCallback(() => {
-    if (!editable) return;
+    if (!editable || activeEditRef.current) return;
     const root = sheetRootRef.current;
     const sel = window.getSelection();
     if (!root || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
@@ -256,6 +369,7 @@ export function SheetCanvas({
         : range.startContainer.parentElement;
     const blockEl = startAnchor?.closest<HTMLElement>('[data-block-id]');
     if (!blockEl || !root.contains(blockEl)) return;
+    if (blockEl.getAttribute('data-rich-editing') === 'true') return;
 
     const blockId = blockEl.getAttribute('data-block-id');
     if (!blockId) return;
@@ -275,11 +389,19 @@ export function SheetCanvas({
     const rect = range.getBoundingClientRect();
     if (rect.width === 0 && rect.height === 0) return;
 
+    const lo = Math.min(startOff, endOff);
+    const hi = Math.max(startOff, endOff);
+    const targetBlock = sheet.blocks.find((b) => b.id === blockId);
+    const marks = targetBlock?.spans
+      ? inspectMarksInPlainRange(targetBlock.spans, lo, hi)
+      : {};
+
     setActiveSelection({
       blockId,
-      startOffset: Math.min(startOff, endOff),
-      endOffset: Math.max(startOff, endOff),
+      startOffset: lo,
+      endOffset: hi,
       selectedText: text,
+      activeMarks: marks,
       anchorRect: {
         left: rect.left,
         top: rect.top,
@@ -287,31 +409,28 @@ export function SheetCanvas({
         bottom: rect.bottom,
       },
     });
-  }, [editable]);
+  }, [editable, sheet.blocks]);
 
   useEffect(() => {
     if (!editable) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onSelChange = () => {
+      if (activeEditRef.current) return;
       const curDrag = dragStateRef.current;
       if (curDrag) {
         if (curDrag.hasMoved) {
           window.getSelection()?.removeAllRanges();
           return;
         }
-        const selCheck = window.getSelection();
-        if (selCheck && !selCheck.isCollapsed && selCheck.toString().trim().length > 0) {
-          // User held stationary directly on a word to select text rather than dragging
-          dragStateRef.current = null;
-          setDragState(null);
-        } else {
-          return;
-        }
+        return;
       }
-      const activeEl = document.activeElement;
-      const inInput =
-        activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
-      if (inInput) return;
+      const activeEl = document.activeElement as HTMLElement | null;
+      const inEditable =
+        activeEl instanceof HTMLInputElement ||
+        activeEl instanceof HTMLTextAreaElement ||
+        Boolean(activeEl?.isContentEditable);
+      if (inEditable) return;
+
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed) {
         if (timer) {
@@ -333,10 +452,30 @@ export function SheetCanvas({
       if (target.closest('[data-selection-tooltip]')) {
         return;
       }
+
+      const curEdit = activeEditRef.current;
+      if (curEdit) {
+        setAndroidSuppressFloatingTextMenu(false);
+        const insideActiveRich =
+          curEdit.kind === 'block' &&
+          Boolean(target.closest(`[data-block-id="${curEdit.blockId}"]`));
+        const insideAnyInput = Boolean(
+          target.closest('input, textarea, [contenteditable="true"]'),
+        );
+        if (!insideActiveRich && !insideAnyInput) {
+          // Clicking outside active editor/inputs cleanly saves & dismisses keyboard
+          const switchingToAnotherBlock = Boolean(target.closest('[data-block-id]'));
+          if (!switchingToAnotherBlock) {
+            finishActiveEdit();
+          }
+        }
+        return;
+      }
+
       const inInput =
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
-        Boolean(target.closest('input, textarea'));
+        Boolean(target.closest('input, textarea, [contenteditable="true"]'));
       if (inInput) {
         setAndroidSuppressFloatingTextMenu(false);
         setActiveSelection((prev) => (prev === null ? prev : null));
@@ -358,27 +497,286 @@ export function SheetCanvas({
       document.removeEventListener('selectionchange', onSelChange);
       document.removeEventListener('pointerdown', onGlobalPointerDown, true);
     };
-  }, [editable, inspectDomSelection]);
+  }, [editable, finishActiveEdit, inspectDomSelection]);
 
   const handleApplySelectionPatch = (patch: SpanStylePatch, closeAfter = false) => {
-    if (!activeSelection || !onUpdateSheet) return;
+    if (!onUpdateSheet) return;
+
+    // 1. Active inline WYSIWYG editor session
+    if (activeEdit?.kind === 'block') {
+      const handle = blockEditorHandlesRef.current.get(activeEdit.blockId);
+      handle?.applyStylePatch(patch, closeAfter);
+      return;
+    }
+
+    // 2. Static reading selection session
+    if (!activeSelection) return;
     const { blockId, startOffset, endOffset } = activeSelection;
+    let nextMarks = activeSelection.activeMarks ?? {};
     onUpdateSheet((prev) => ({
       ...prev,
       updatedAt: Date.now(),
       blocks: prev.blocks.map((b) => {
         if (b.id !== blockId || !b.spans) return b;
+        const nextSpans = applyStylePatchToRange(b.spans, startOffset, endOffset, patch);
+        nextMarks = inspectMarksInPlainRange(nextSpans, startOffset, endOffset);
         return {
           ...b,
-          spans: applyStylePatchToRange(b.spans, startOffset, endOffset, patch),
+          spans: nextSpans,
         };
       }),
     }));
-    if (closeAfter) {
+
+    if (closeAfter || patch.makeRedacted) {
       window.getSelection()?.removeAllRanges();
       setActiveSelection(null);
+    } else {
+      setActiveSelection((prev) =>
+        prev ? { ...prev, activeMarks: nextMarks } : null,
+      );
     }
   };
+
+  const updateBlockSpansLive = useCallback(
+    (blockId: string, nextSpans: Span[]) => {
+      onUpdateSheet?.((prev) => ({
+        ...prev,
+        updatedAt: Date.now(),
+        blocks: prev.blocks.map((b) =>
+          b.id === blockId
+            ? {
+                ...b,
+                spans: nextSpans,
+              }
+            : b,
+        ),
+      }));
+    },
+    [onUpdateSheet],
+  );
+
+  const finalizeBlockEdit = useCallback(
+    (block: Block, finalSpans: Span[]) => {
+      setActiveEdit((prev) =>
+        prev?.kind === 'block' && prev.blockId === block.id ? null : prev,
+      );
+      setEditorSelInfo((prev) => (prev?.blockId === block.id ? null : prev));
+
+      onUpdateSheet?.((prev) => {
+        const visuallyEmpty = isSpansVisuallyEmpty(finalSpans);
+        if (block.type === 'callout') {
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: prev.blocks.map((b) =>
+              b.id === block.id ? { ...b, spans: visuallyEmpty ? [] : finalSpans } : b,
+            ),
+          };
+        }
+        if (block.type === 'note') {
+          if (visuallyEmpty) {
+            return {
+              ...prev,
+              updatedAt: Date.now(),
+              blocks: prev.blocks.filter((b) => b.id !== block.id),
+            };
+          }
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: prev.blocks.map((b) =>
+              b.id === block.id ? { ...b, spans: finalSpans } : b,
+            ),
+          };
+        }
+        if (block.type === 'todo') {
+          const currentTarget = prev.blocks.find((b) => b.id === block.id);
+          const hasAttachments = Boolean(
+            currentTarget?.dueAt || (currentTarget?.stamps && currentTarget.stamps.length > 0),
+          );
+          if (visuallyEmpty && !hasAttachments) {
+            return {
+              ...prev,
+              updatedAt: Date.now(),
+              blocks: prev.blocks.filter((b) => b.id !== block.id),
+            };
+          }
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: prev.blocks.map((b) =>
+              b.id === block.id
+                ? {
+                    ...b,
+                    spans: visuallyEmpty ? [{ kind: 'text', text: '' }] : finalSpans,
+                  }
+                : b,
+            ),
+          };
+        }
+        return prev;
+      });
+    },
+    [onUpdateSheet],
+  );
+
+  const handleTodoEnterSplit = useCallback(
+    (blockId: string, beforeSpans: Span[], afterSpans: Span[]) => {
+      const newBlockId = `b_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+      onUpdateSheet?.((prev) => {
+        const idx = prev.blocks.findIndex((b) => b.id === blockId);
+        if (idx === -1) return prev;
+        const nextBlocks = [...prev.blocks];
+        nextBlocks[idx] = {
+          ...nextBlocks[idx],
+          spans: beforeSpans.length > 0 ? beforeSpans : [{ kind: 'text', text: '' }],
+        };
+        nextBlocks.splice(idx + 1, 0, {
+          id: newBlockId,
+          type: 'todo',
+          checked: false,
+          spans: afterSpans,
+          stamps: [],
+        });
+        return {
+          ...prev,
+          updatedAt: Date.now(),
+          blocks: nextBlocks,
+        };
+      });
+      setActiveEdit({ kind: 'block', blockId: newBlockId, caret: 'start' });
+    },
+    [onUpdateSheet],
+  );
+
+  const handleTodoEmptyEnter = useCallback(
+    (blockId: string) => {
+      setActiveEdit(null);
+      setEditorSelInfo(null);
+      onUpdateSheet?.((prev) => {
+        const target = prev.blocks.find((b) => b.id === blockId);
+        if (!target) return prev;
+        const hasAttachments = Boolean(
+          target.dueAt || (target.stamps && target.stamps.length > 0),
+        );
+        if (hasAttachments) return prev;
+        return {
+          ...prev,
+          updatedAt: Date.now(),
+          blocks: prev.blocks.filter((b) => b.id !== blockId),
+        };
+      });
+    },
+    [onUpdateSheet],
+  );
+
+  const handleBlockBackspaceAtStart = useCallback(
+    (blockId: string, currentSpans: Span[]) => {
+      let nextFocus: ActiveEditTarget | null = null;
+      onUpdateSheet?.((prev) => {
+        const idx = prev.blocks.findIndex((b) => b.id === blockId);
+        if (idx === -1) return prev;
+        const curBlock = prev.blocks[idx];
+
+        if (curBlock.type === 'todo') {
+          // Find immediately preceding todo block to merge into
+          if (idx > 0 && prev.blocks[idx - 1].type === 'todo') {
+            const prevTodo = prev.blocks[idx - 1];
+            const joinOffset = totalLogicalLength(prevTodo.spans);
+            const mergedSpans = mergeSpanLists(prevTodo.spans, currentSpans);
+            const mergedStamps = [
+              ...(prevTodo.stamps ?? []),
+              ...(curBlock.stamps ?? []),
+            ];
+            const nextBlocks = [...prev.blocks];
+            nextBlocks[idx - 1] = {
+              ...prevTodo,
+              spans: mergedSpans,
+              stamps: mergedStamps,
+              dueAt: prevTodo.dueAt ?? curBlock.dueAt,
+            };
+            nextBlocks.splice(idx, 1);
+            nextFocus = { kind: 'block', blockId: prevTodo.id, caret: joinOffset };
+            return {
+              ...prev,
+              updatedAt: Date.now(),
+              blocks: nextBlocks,
+            };
+          }
+          if (isSpansCompletelyEmpty(currentSpans)) {
+            const nextBlocks = prev.blocks.filter((b) => b.id !== blockId);
+            nextFocus = null;
+            return {
+              ...prev,
+              updatedAt: Date.now(),
+              blocks: nextBlocks,
+            };
+          }
+          return prev;
+        }
+
+        if (curBlock.type === 'note' && isSpansCompletelyEmpty(currentSpans)) {
+          const prevNote =
+            idx > 0 && prev.blocks[idx - 1].type === 'note' ? prev.blocks[idx - 1] : null;
+          nextFocus = prevNote
+            ? { kind: 'block', blockId: prevNote.id, caret: 'end' }
+            : null;
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: prev.blocks.filter((b) => b.id !== blockId),
+          };
+        }
+
+        return prev;
+      });
+
+      setActiveEdit(nextFocus);
+      if (!nextFocus) {
+        setEditorSelInfo(null);
+      }
+    },
+    [onUpdateSheet],
+  );
+
+  const appendInteractiveBlockAndFocus = useCallback(() => {
+    if (!editable || !onUpdateSheet) return;
+    // Reuse trailing empty block if one already exists at the tail
+    const tail = sheet.blocks[sheet.blocks.length - 1];
+    if (
+      tail &&
+      ((isMemoMode && tail.type === 'note') || (!isMemoMode && tail.type === 'todo')) &&
+      isSpansVisuallyEmpty(tail.spans)
+    ) {
+      setActiveEdit({ kind: 'block', blockId: tail.id, caret: 'start' });
+      return;
+    }
+
+    const newBlockId = `${isMemoMode ? 'n' : 'b'}_${Date.now().toString(36)}_${Math.random()
+      .toString(36)
+      .slice(2, 5)}`;
+    onUpdateSheet((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      blocks: [
+        ...prev.blocks,
+        isMemoMode
+          ? {
+              id: newBlockId,
+              type: 'note',
+              spans: [],
+            }
+          : {
+              id: newBlockId,
+              type: 'todo',
+              checked: false,
+              spans: [],
+              stamps: [],
+            },
+      ],
+    }));
+    setActiveEdit({ kind: 'block', blockId: newBlockId, caret: 'start' });
+  }, [editable, isMemoMode, onUpdateSheet, sheet.blocks]);
 
   const handleStartDragReorder = useCallback(
     (blockId: string, _pointerType: string, clientY: number) => {
@@ -392,6 +790,8 @@ export function SheetCanvas({
 
       window.getSelection()?.removeAllRanges();
       setActiveSelection(null);
+      setActiveEdit(null);
+      setEditorSelInfo(null);
 
       const session: DragReorderSession = {
         blockId,
@@ -424,7 +824,6 @@ export function SheetCanvas({
         window.getSelection()?.removeAllRanges();
       }
 
-      // Direct GPU DOM transform update at full 120fps without waiting on React reconciliation
       const rowEl = listContainerRef.current?.querySelector<HTMLElement>(
         `[data-todo-row-id="${cur.blockId}"]`,
       );
@@ -564,6 +963,7 @@ export function SheetCanvas({
 
   const handleToggleSheetKind = (nextKind: SheetKind) => {
     if (!editable || !onUpdateSheet || nextKind === sheetKind) return;
+    finishActiveEdit();
     onUpdateSheet((prev) => {
       const convertedBlocks: Block[] = prev.blocks.map((b) => {
         if (nextKind === 'memo' && b.type === 'todo') {
@@ -719,55 +1119,12 @@ export function SheetCanvas({
     [collaboratorPersona?.clientId, collaboratorPersona?.nickname, editable],
   );
 
-  const submitAddEntry = (e: React.FormEvent) => {
+  const submitCollaboratorAppend = (e: React.FormEvent) => {
     e.preventDefault();
     const txt = newEntryText.trim();
     if (!txt) return;
     setNewEntryText('');
-
-    if (mode === 'collaborator') {
-      onCollaboratorAppendTodo?.(txt);
-      return;
-    }
-
-    const newBlockId = `${isMemoMode ? 'n' : 'b'}_${Date.now().toString(36)}`;
-    onUpdateSheet?.((prev) => ({
-      ...prev,
-      updatedAt: Date.now(),
-      blocks: [
-        ...prev.blocks,
-        isMemoMode
-          ? {
-              id: newBlockId,
-              type: 'note',
-              spans: [{ kind: 'text', text: txt }],
-            }
-          : {
-              id: newBlockId,
-              type: 'todo',
-              checked: false,
-              spans: [{ kind: 'text', text: txt }],
-              stamps: [],
-            },
-      ],
-    }));
-    if (
-      !isMemoMode &&
-      sheet.shareMeta?.shortId &&
-      sheet.shareMeta.allowGuestAppend &&
-      sheet.stock !== 'confidential_kraft'
-    ) {
-      void postRelayShareOp(
-        sheet.shareMeta.shortId,
-        {
-          type: 'append_todo',
-          blockId: newBlockId,
-          todoText: txt,
-          actor: { nickname: ownerNick, inkColor: ownerInk },
-        },
-        { ownerToken: sheet.shareMeta.ownerToken },
-      ).catch(() => {});
-    }
+    onCollaboratorAppendTodo?.(txt);
   };
 
   const appendCalloutBlock = () => {
@@ -785,38 +1142,34 @@ export function SheetCanvas({
         },
       ],
     }));
-    setNoteDraft('');
-    setEditingNoteId(newCalloutId);
+    setActiveEdit({ kind: 'block', blockId: newCalloutId, caret: 'start' });
   };
 
   const topRightSticker = sheet.stickers?.find((s) => s.anchor === 'top-right');
   const bottomRightSticker = sheet.stickers?.find((s) => s.anchor === 'bottom-right');
 
-  const renderOffsetSpans = (block: Block, blockSeed: number) => {
-    let cursor = 0;
-    return (block.spans ?? []).map((sp, sIdx) => {
-      const len = spanCharLength(sp);
-      const start = cursor;
-      const end = cursor + len;
-      cursor = end;
-      return (
-        <InlineSpanView
-          key={sIdx}
-          span={sp}
-          seed={blockSeed + sIdx * 13}
-          canPeekRedacted={canPeekRedacted}
-          charStart={start}
-          charEnd={end}
-        />
-      );
-    });
-  };
+  const editorToolbarSession: ActiveEditorToolbarSession | null = activeEdit
+    ? activeEdit.kind === 'meta'
+      ? {
+          kind: 'plain-meta',
+          label: activeEdit.label,
+          hasSelection: false,
+          activeMarks: {},
+        }
+      : {
+          kind: 'rich-block',
+          label: '正文与样式',
+          hasSelection: Boolean(editorSelInfo && !editorSelInfo.isCollapsed),
+          selectedText: editorSelInfo?.selectedText ?? '',
+          activeMarks: editorSelInfo?.activeMarks ?? {},
+        }
+    : null;
 
   const sheetInnerBody = (
     <>
       {!isTornFromTop && (
         <TopPerforationPullZone
-          enabled={editable && sheet.stock !== 'confidential_kraft'}
+          enabled={editable && !activeEdit && sheet.stock !== 'confidential_kraft'}
           pullTargetRef={sheetAnimWrapRef}
           onTearFromTop={onRequestTearShare}
         />
@@ -842,6 +1195,28 @@ export function SheetCanvas({
             <textarea
               rows={1}
               value={sheet.title}
+              onFocus={() =>
+                setActiveEdit({
+                  kind: 'meta',
+                  field: 'title',
+                  label: isMemoMode ? '备忘录标题' : '便签标题',
+                })
+              }
+              onBlur={() =>
+                setActiveEdit((prev) =>
+                  prev?.kind === 'meta' && prev.field === 'title' ? null : prev,
+                )
+              }
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.isComposing &&
+                  e.nativeEvent.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  subtitleInputRef.current?.focus();
+                }
+              }}
               onChange={(e) =>
                 onUpdateSheet?.((prev) => ({
                   ...prev,
@@ -865,8 +1240,31 @@ export function SheetCanvas({
 
           {editable ? (
             <input
+              ref={subtitleInputRef}
               type="text"
               value={sheet.subtitle ?? ''}
+              onFocus={() =>
+                setActiveEdit({
+                  kind: 'meta',
+                  field: 'subtitle',
+                  label: '副标题备注',
+                })
+              }
+              onBlur={() =>
+                setActiveEdit((prev) =>
+                  prev?.kind === 'meta' && prev.field === 'subtitle' ? null : prev,
+                )
+              }
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.isComposing &&
+                  e.nativeEvent.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
               onChange={(e) =>
                 onUpdateSheet?.((prev) => ({
                   ...prev,
@@ -960,14 +1358,8 @@ export function SheetCanvas({
         aria-label={editable ? sheet.title.trim() || '便签内容列表' : undefined}
         className="SwipeableList mt-2 space-y-1.5"
       >
-        {sheet.blocks.length === 0 && (
-          <li className="py-4 font-hand text-sm text-pencil-text">
-            {editable
-              ? isMemoMode
-                ? '在下方输入框写下第一段内容，或添加插图…'
-                : '在下方输入框添加第一条待办事项…'
-              : '暂无内容'}
-          </li>
+        {sheet.blocks.length === 0 && !editable && (
+          <li className="py-4 font-hand text-sm text-pencil-text">暂无内容</li>
         )}
         {sheet.blocks.map((block, index) => {
           const blockSeed = sheet.seed + index * 31;
@@ -982,6 +1374,8 @@ export function SheetCanvas({
             dragState!.fromIdx !== index &&
             dragState!.toIdx === index &&
             dragState!.toIdx > dragState!.fromIdx;
+          const isEditingThisBlock =
+            activeEdit?.kind === 'block' && activeEdit.blockId === block.id;
 
           if (block.type === 'divider') {
             return (
@@ -1005,6 +1399,19 @@ export function SheetCanvas({
                   image={block.image}
                   seed={blockSeed}
                   editable={editable}
+                  onCaptionFocus={() =>
+                    setActiveEdit({
+                      kind: 'meta',
+                      field: 'caption',
+                      label: '插图说明',
+                      blockId: block.id,
+                    })
+                  }
+                  onCaptionBlur={() =>
+                    setActiveEdit((prev) =>
+                      prev?.kind === 'meta' && prev.blockId === block.id ? null : prev,
+                    )
+                  }
                   onUpdateImage={(nextImg) =>
                     onUpdateSheet?.((prev) => ({
                       ...prev,
@@ -1021,10 +1428,9 @@ export function SheetCanvas({
           }
 
           if (block.type === 'callout') {
-            const rawPlainTxt = (block.spans ?? []).map((s) => s.text ?? '').join('');
-            const plainTxt = rawPlainTxt === '写下重点备注…' ? '' : rawPlainTxt;
-            const hasRealContent = Boolean(plainTxt.trim());
-            const isEditingThis = editingNoteId === block.id;
+            const cleanedSpans = (block.spans ?? []).filter(
+              (s) => s.kind === 'redacted' || s.masked || s.text !== '写下重点备注…',
+            );
             return (
               <li key={block.id} className="my-3.5">
                 <StickyNote
@@ -1043,83 +1449,39 @@ export function SheetCanvas({
                   className="min-h-0 w-full max-w-none px-4 pt-5 pb-3.5 font-hand text-[16px] leading-7"
                 >
                   <StickyNoteContent className="flex items-start justify-between gap-2">
-                    <div
-                      data-block-id={block.id}
-                      onDoubleClick={() => {
-                        if (!editable) return;
-                        setNoteDraft(plainTxt);
-                        setEditingNoteId(block.id);
-                      }}
-                      className="min-w-0 flex-1 font-hand leading-7 whitespace-pre-wrap"
-                    >
-                      {isEditingThis ? (
-                        <textarea
-                          rows={2}
-                          autoFocus
-                          value={noteDraft}
-                          placeholder="写下重点备注…"
-                          aria-label="编辑便签内容"
-                          onChange={(e) => setNoteDraft(e.target.value)}
-                          onBlur={() => {
-                            setEditingNoteId(null);
-                            const trimmed = noteDraft.trim();
-                            onUpdateSheet?.((prev) => ({
-                              ...prev,
-                              updatedAt: Date.now(),
-                              blocks: prev.blocks.map((b) =>
-                                b.id === block.id
-                                  ? {
-                                      ...b,
-                                      spans: trimmed ? [{ kind: 'text', text: noteDraft }] : [],
-                                    }
-                                  : b,
-                              ),
-                            }));
-                          }}
-                          className="w-full resize-none field-sizing-content border-b border-ink-you bg-transparent font-hand text-[16px] leading-7 text-ink placeholder:text-pencil-text/65 focus:outline-none"
-                        />
-                      ) : hasRealContent ? (
-                        renderOffsetSpans(block, blockSeed)
-                      ) : editable ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNoteDraft('');
-                            setEditingNoteId(block.id);
-                          }}
-                          aria-label="点击填写便签内容"
-                          className="w-full cursor-text text-left font-hand text-[16px] leading-7 text-pencil-text/65 hover:text-ink-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-                        >
-                          写下重点备注…
-                        </button>
-                      ) : (
-                        <span className="text-pencil-text/65">暂无备注</span>
-                      )}
-                    </div>
+                    <RichBlockEditor
+                      ref={(h) => registerEditorHandle(block.id, h)}
+                      blockId={block.id}
+                      spans={cleanedSpans}
+                      seed={blockSeed}
+                      editable={editable}
+                      canPeekRedacted={canPeekRedacted}
+                      isEditing={isEditingThisBlock}
+                      multiline
+                      placeholder={editable ? '写下重点备注…' : '暂无备注'}
+                      ariaLabel="编辑便签贴备注"
+                      emptyAriaLabel="点击填写便签内容"
+                      initialCaret={isEditingThisBlock ? activeEdit.caret : undefined}
+                      onRequestStartEdit={(placement) =>
+                        setActiveEdit({ kind: 'block', blockId: block.id, caret: placement })
+                      }
+                      onChangeSpans={(nextSpans) => updateBlockSpansLive(block.id, nextSpans)}
+                      onExitEdit={(finalSpans) => finalizeBlockEdit(block, finalSpans)}
+                      onSelectionOrMarksChange={setEditorSelInfo}
+                      className="flex-1 font-hand leading-7 text-ink"
+                    />
 
-                    {editable && !isEditingThis && (
+                    {editable && !isEditingThisBlock && (
                       <div className="flex shrink-0 items-center gap-0.5">
                         <button
                           type="button"
-                          onClick={() => {
-                            setNoteDraft(plainTxt);
-                            setEditingNoteId(block.id);
-                          }}
-                          aria-label="编辑便签段落"
-                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-soft hover:bg-black/8 hover:text-ink"
+                          onClick={() => requestDeleteBlock(block)}
+                          aria-label="撕除便签段落"
+                          title="撕除便签贴"
+                          className="inline-flex size-9 cursor-pointer items-center justify-center rounded-xs text-ink-soft hover:bg-red/12 hover:text-red"
                         >
-                          <Icon name="pencil" size={14} />
+                          <Icon name="trash" size={15} />
                         </button>
-                        {editable && (
-                          <button
-                            type="button"
-                            onClick={() => requestDeleteBlock(block)}
-                            aria-label="撕除便签段落"
-                            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-soft hover:bg-red/12 hover:text-red"
-                          >
-                            <Icon name="trash" size={14} />
-                          </button>
-                        )}
                       </div>
                     )}
                   </StickyNoteContent>
@@ -1129,99 +1491,47 @@ export function SheetCanvas({
           }
 
           if (isMemoMode || block.type === 'note') {
-            const plainTxt = (block.spans ?? []).map((s) => s.text ?? '').join('');
-            const isEditingThis = editingNoteId === block.id;
-            const hasRedacted = (block.spans ?? []).some(
-              (s) => s.kind === 'redacted' || s.masked,
-            );
             return (
               <li
                 key={block.id}
                 className="group/memo relative py-1.5"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div
-                    data-block-id={block.id}
-                    onDoubleClick={() => {
-                      if (!editable || hasRedacted) return;
-                      setNoteDraft(plainTxt);
-                      setEditingNoteId(block.id);
-                    }}
-                    className="min-w-0 flex-1 font-hand text-[17.5px] leading-8 whitespace-pre-wrap text-ink"
-                  >
-                    {isEditingThis ? (
-                      <textarea
-                        rows={3}
-                        autoFocus
-                        value={noteDraft}
-                        onChange={(e) => setNoteDraft(e.target.value)}
-                        onSelect={(e) => {
-                          const el = e.currentTarget;
-                          const s = el.selectionStart ?? 0;
-                          const end = el.selectionEnd ?? 0;
-                          if (end > s) {
-                            const rect = el.getBoundingClientRect();
-                            setActiveSelection({
-                              blockId: block.id,
-                              startOffset: s,
-                              endOffset: end,
-                              selectedText: el.value.slice(s, end),
-                              anchorRect: {
-                                left: rect.left,
-                                top: rect.top,
-                                width: rect.width,
-                                bottom: rect.bottom,
-                              },
-                            });
-                          }
-                        }}
-                        onBlur={() => {
-                          setEditingNoteId(null);
-                          if (noteDraft.trim()) {
-                            onUpdateSheet?.((prev) => ({
-                              ...prev,
-                              updatedAt: Date.now(),
-                              blocks: prev.blocks.map((b) =>
-                                b.id === block.id
-                                  ? { ...b, spans: [{ kind: 'text', text: noteDraft }] }
-                                  : b,
-                              ),
-                            }));
-                          }
-                        }}
-                        aria-label="编辑备忘录段落"
-                        className="w-full resize-none field-sizing-content border-b border-ink-you bg-transparent font-hand text-[17.5px] leading-8 text-ink focus:outline-none"
-                      />
-                    ) : (
-                      renderOffsetSpans(block, blockSeed)
-                    )}
-                  </div>
+                  <RichBlockEditor
+                    ref={(h) => registerEditorHandle(block.id, h)}
+                    blockId={block.id}
+                    spans={block.spans ?? []}
+                    seed={blockSeed}
+                    editable={editable}
+                    canPeekRedacted={canPeekRedacted}
+                    isEditing={isEditingThisBlock}
+                    multiline
+                    placeholder="输入备忘内容…"
+                    ariaLabel="编辑备忘录段落"
+                    initialCaret={isEditingThisBlock ? activeEdit.caret : undefined}
+                    onRequestStartEdit={(placement) =>
+                      setActiveEdit({ kind: 'block', blockId: block.id, caret: placement })
+                    }
+                    onChangeSpans={(nextSpans) => updateBlockSpansLive(block.id, nextSpans)}
+                    onExitEdit={(finalSpans) => finalizeBlockEdit(block, finalSpans)}
+                    onSelectionOrMarksChange={setEditorSelInfo}
+                    onBackspaceAtStart={(curSpans) =>
+                      handleBlockBackspaceAtStart(block.id, curSpans)
+                    }
+                    className="flex-1 font-hand text-[17.5px] leading-8 text-ink"
+                  />
 
-                  {editable && !isEditingThis && (
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/memo:opacity-100">
-                      {!hasRedacted && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNoteDraft(plainTxt);
-                            setEditingNoteId(block.id);
-                          }}
-                          aria-label="编辑段落文字"
-                          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-pencil-text hover:bg-ink/6 hover:text-ink"
-                        >
-                          <Icon name="pencil" size={14} />
-                        </button>
-                      )}
-                      {editable && (
-                        <button
-                          type="button"
-                          onClick={() => requestDeleteBlock(block)}
-                          aria-label="撕除此段"
-                          className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-pencil-text hover:bg-red/10 hover:text-red"
-                        >
-                          <Icon name="trash" size={14} />
-                        </button>
-                      )}
+                  {editable && !isEditingThisBlock && (
+                    <div className="flex shrink-0 items-center opacity-75 transition-opacity group-hover/memo:opacity-100">
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteBlock(block)}
+                        aria-label="撕除此段"
+                        title="撕除此段"
+                        className="inline-flex size-9 cursor-pointer items-center justify-center rounded-xs text-pencil-text hover:bg-red/10 hover:text-red"
+                      >
+                        <Icon name="trash" size={15} />
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1250,6 +1560,22 @@ export function SheetCanvas({
               seed={blockSeed}
               editable={editable}
               canPeekRedacted={canPeekRedacted}
+              isEditing={isEditingThisBlock}
+              initialCaret={isEditingThisBlock ? activeEdit.caret : undefined}
+              onRegisterEditorHandle={registerEditorHandle}
+              onRequestStartEdit={(placement) =>
+                setActiveEdit({ kind: 'block', blockId: block.id, caret: placement })
+              }
+              onChangeSpans={(nextSpans) => updateBlockSpansLive(block.id, nextSpans)}
+              onExitEdit={(finalSpans) => finalizeBlockEdit(block, finalSpans)}
+              onEditorSelectionChange={setEditorSelInfo}
+              onEnterSplit={(beforeSpans, afterSpans) =>
+                handleTodoEnterSplit(block.id, beforeSpans, afterSpans)
+              }
+              onEmptyEnter={() => handleTodoEmptyEnter(block.id)}
+              onBackspaceAtStart={(curSpans) =>
+                handleBlockBackspaceAtStart(block.id, curSpans)
+              }
               leadMinutes={leadMinutes}
               onChangeLeadMinutes={onChangeLeadMinutes}
               isDragging={isBeingDragged}
@@ -1275,33 +1601,157 @@ export function SheetCanvas({
               }
               canRemoveStamp={canRemoveStampForRow}
               onRemoveStamp={(stampId) => handleRemoveStampBlock(block.id, stampId)}
-              onEditPlainText={(newTxt) =>
-                onUpdateSheet?.((prev) => ({
-                  ...prev,
-                  updatedAt: Date.now(),
-                  blocks: prev.blocks.map((b) =>
-                    b.id === block.id ? { ...b, spans: [{ kind: 'text', text: newTxt }] } : b,
-                  ),
-                }))
-              }
-              onInputTextSelect={(bId, s, end, txt, rect) =>
-                setActiveSelection({
-                  blockId: bId,
-                  startOffset: s,
-                  endOffset: end,
-                  selectedText: txt,
-                  anchorRect: {
-                    left: rect.left,
-                    top: rect.top,
-                    width: rect.width,
-                    bottom: rect.bottom,
-                  },
-                })
-              }
             />
           );
         })}
       </ul>
+
+      {/* Owner Blank-Paper Tap-to-Write Zone & Clean Stationery Action Strip */}
+      {editable && (
+        <div className="mt-2">
+          <div
+            role="button"
+            tabIndex={0}
+            data-blank-write-zone="true"
+            aria-label={
+              activeEdit
+                ? '点击空白处完成并收起键盘'
+                : isMemoMode
+                  ? '点击纸面空白处继续写新段落'
+                  : '点击纸面空白处添加新待办'
+            }
+            onPointerDown={(e) => {
+              blankZoneTapRef.current = {
+                pointerId: e.pointerId,
+                x: e.clientX,
+                y: e.clientY,
+                wasEditingOnDown: Boolean(activeEditRef.current),
+                moved: false,
+              };
+            }}
+            onPointerMove={(e) => {
+              const bz = blankZoneTapRef.current;
+              if (!bz || bz.pointerId !== e.pointerId) return;
+              if (Math.hypot(e.clientX - bz.x, e.clientY - bz.y) > 8) {
+                bz.moved = true;
+              }
+            }}
+            onPointerUp={(e) => {
+              const bz = blankZoneTapRef.current;
+              blankZoneTapRef.current = null;
+              if (!bz || bz.pointerId !== e.pointerId || bz.moved) return;
+              if (bz.wasEditingOnDown || activeEditRef.current) {
+                // Priority rule: tapping blank paper while editing ALWAYS saves & closes keyboard first
+                finishActiveEdit();
+                return;
+              }
+              const sel = window.getSelection();
+              if (sel && !sel.isCollapsed) {
+                sel.removeAllRanges();
+                setActiveSelection(null);
+                return;
+              }
+              appendInteractiveBlockAndFocus();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                if (activeEditRef.current) {
+                  finishActiveEdit();
+                } else {
+                  appendInteractiveBlockAndFocus();
+                }
+              }
+            }}
+            className="flex min-h-14 w-full cursor-text items-center py-3 font-hand text-[15.5px] text-pencil-text/75 transition-colors hover:text-ink-soft"
+          >
+            {sheet.blocks.length === 0 ? (
+              <span>
+                {isMemoMode
+                  ? '轻触此处直接写下第一段备忘，或插入图片…'
+                  : '轻触此处添加第一条待办事项…'}
+              </span>
+            ) : !activeEdit ? (
+              <span className="inline-flex items-center gap-1.5 text-sm opacity-80">
+                <Icon name="plus" size={14} />
+                <span>{isMemoMode ? '轻触空白处继续书写…' : '轻触空白处添一行新待办…'}</span>
+              </span>
+            ) : null}
+          </div>
+
+          <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-dashed border-line-soft pt-3">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              seed={`add-btn:${sheet.seed}`}
+              onClick={appendInteractiveBlockAndFocus}
+              className="min-h-10"
+            >
+              <Icon name="plus" size={15} />
+              {isMemoMode ? '添一段' : '添一行'}
+            </Button>
+
+            {isMemoMode && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                seed={`callout-btn:${sheet.seed}`}
+                onClick={appendCalloutBlock}
+                className="min-h-10"
+              >
+                <Icon name="sticky-note" size={15} />
+                贴便签
+              </Button>
+            )}
+
+            {onRequestAddPhoto && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                seed={`photo-btn:${sheet.seed}`}
+                onClick={onRequestAddPhoto}
+                className="min-h-10"
+              >
+                <Icon name="image" size={15} />
+                插图
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Collaborator Guest Append Box (kept intact for shared checklists) */}
+      {mode === 'collaborator' && allowGuestAppend && !isMemoMode && (
+        <form
+          onSubmit={submitCollaboratorAppend}
+          className="mt-5 flex flex-wrap items-center gap-2 pt-2"
+        >
+          <div className="min-w-[11rem] flex-1">
+            <Input
+              type="text"
+              seed={`add-in:${sheet.seed}`}
+              value={newEntryText}
+              onChange={(e) => setNewEntryText(e.target.value)}
+              placeholder="补充一条新待办（实时同步给所有人）…"
+              aria-label="新增待办事项"
+              className="text-[16px]"
+            />
+          </div>
+          <Button
+            type="submit"
+            variant="secondary"
+            size="default"
+            seed={`collab-add-btn:${sheet.seed}`}
+            className="min-h-10"
+          >
+            <Icon name="plus" size={15} />
+            添一行
+          </Button>
+        </form>
+      )}
 
       <ConfirmDangerDialog
         open={Boolean(pendingDeleteBlock)}
@@ -1334,64 +1784,6 @@ export function SheetCanvas({
         {liveStatus}
       </div>
 
-      {(editable || (mode === 'collaborator' && allowGuestAppend && !isMemoMode)) && (
-        <form onSubmit={submitAddEntry} className="mt-5 flex flex-wrap items-center gap-2 pt-2">
-          <div className="min-w-[11rem] flex-1">
-            <Input
-              type="text"
-              seed={`add-in:${sheet.seed}`}
-              value={newEntryText}
-              onChange={(e) => setNewEntryText(e.target.value)}
-              placeholder={
-                editable
-                  ? isMemoMode
-                    ? '写下新的一段随笔备忘…'
-                    : '添一行新待办…'
-                  : '补充一条新待办（实时同步给所有人）…'
-              }
-              aria-label={isMemoMode ? '新增备忘录段落' : '新增待办事项'}
-              className="text-[16px]"
-            />
-          </div>
-          <Button
-            type="submit"
-            variant="secondary"
-            size="default"
-            seed={`add-btn:${sheet.seed}`}
-            className="min-h-10"
-          >
-            <Icon name="plus" size={15} />
-            {isMemoMode ? '添一段' : '添一行'}
-          </Button>
-          {editable && isMemoMode && (
-            <Button
-              type="button"
-              variant="outline"
-              size="default"
-              seed={`callout-btn:${sheet.seed}`}
-              onClick={appendCalloutBlock}
-              className="min-h-10"
-            >
-              <Icon name="sticky-note" size={16} />
-              贴便签
-            </Button>
-          )}
-          {editable && onRequestAddPhoto && (
-            <Button
-              type="button"
-              variant="outline"
-              size="default"
-              seed={`photo-btn:${sheet.seed}`}
-              onClick={onRequestAddPhoto}
-              className="min-h-10"
-            >
-              <Icon name="image" size={16} />
-              插图
-            </Button>
-          )}
-        </form>
-      )}
-
       {sheet.stock === 'receipt' && (
         <div className="mt-5 pt-1">
           <ReceiptDivider />
@@ -1415,17 +1807,28 @@ export function SheetCanvas({
   const [bgPanelOpen, setBgPanelOpen] = useState(false);
   const [busySheetBg, setBusySheetBg] = useState(false);
 
+  // Synchronously exit edit mode & restore bottom nav when Android's soft keyboard is dismissed
   useEffect(() => {
-    if (!activeSelection && !editingNoteId && !bgPanelOpen) return;
-    return registerBackHandler(40, () => {
+    const onNativeImeHidden = () => {
+      if (activeEditRef.current) {
+        finishActiveEdit();
+      }
+    };
+    window.addEventListener(NATIVE_IME_HIDDEN_EVENT, onNativeImeHidden);
+    return () => window.removeEventListener(NATIVE_IME_HIDDEN_EVENT, onNativeImeHidden);
+  }, [finishActiveEdit]);
+
+  // Priority 45: Always exit active editing / dismiss selection / close bg panel BEFORE navigating away from sheet
+  useEffect(() => {
+    if (!activeEdit && !activeSelection && !bgPanelOpen) return;
+    return registerBackHandler(45, () => {
+      if (activeEdit) {
+        finishActiveEdit();
+        return true;
+      }
       if (activeSelection) {
         setActiveSelection(null);
         window.getSelection()?.removeAllRanges();
-        return true;
-      }
-      if (editingNoteId) {
-        (document.activeElement as HTMLElement | null)?.blur?.();
-        setEditingNoteId(null);
         return true;
       }
       if (bgPanelOpen) {
@@ -1434,7 +1837,16 @@ export function SheetCanvas({
       }
       return false;
     });
-  }, [activeSelection, bgPanelOpen, editingNoteId]);
+  }, [activeEdit, activeSelection, bgPanelOpen, finishActiveEdit]);
+
+  useEffect(() => {
+    if (!tearingAnim && sheetAnimWrapRef.current) {
+      sheetAnimWrapRef.current.style.transform = '';
+      sheetAnimWrapRef.current.style.transformOrigin = '';
+      sheetAnimWrapRef.current.style.transition = '';
+    }
+  }, [isTornFromTop, sheet.id, tearingAnim]);
+
   const [sheetBgError, setSheetBgError] = useState<string | null>(null);
   const [resolvedSheetBg, setResolvedSheetBg] = useState<string>(() =>
     sheet.customBgImage?.startsWith('data:')
@@ -1522,12 +1934,7 @@ export function SheetCanvas({
     const customPaperStyle: React.CSSProperties | undefined =
       allowCustomPaperLook && sheet.customBgColor
         ? ({
-            '--ll-paper': sheet.customBgColor,
-            '--ll-graph': sheet.customBgColor,
-            '--ll-card': sheet.customBgColor,
-            '--ll-pad': sheet.customBgColor,
-            '--ll-slip': sheet.customBgColor,
-            '--ll-stock': sheet.customBgColor,
+            '--ts-sheet-custom-bg': sheet.customBgColor,
           } as React.CSSProperties)
         : undefined;
 
@@ -1560,7 +1967,7 @@ export function SheetCanvas({
             fastener={topFastener}
             shadow="lift"
             curl
-            tilt={0.16}
+            tilt={isTornFromTop ? false : 0.08}
             seed={sheet.seed}
             style={customPaperStyle}
             className={commonPadding}
@@ -1579,7 +1986,7 @@ export function SheetCanvas({
             fastener={topFastener}
             shadow="lift"
             curl
-            tilt={-0.16}
+            tilt={isTornFromTop ? false : -0.08}
             seed={sheet.seed}
             style={customPaperStyle}
             className={commonPadding}
@@ -1597,7 +2004,7 @@ export function SheetCanvas({
             edge={isTornFromTop ? { top: 'torn' } : 'cut'}
             fastener={topFastener}
             shadow="card"
-            tilt={0.18}
+            tilt={isTornFromTop ? false : 0.08}
             seed={sheet.seed}
             style={customPaperStyle}
             className={commonPadding}
@@ -1615,7 +2022,7 @@ export function SheetCanvas({
             edge={isTornFromTop ? { top: 'torn', bottom: 'zig' } : { bottom: 'zig' }}
             fastener={topFastener}
             shadow="slip"
-            tilt={-0.14}
+            tilt={isTornFromTop ? false : -0.06}
             seed={sheet.seed}
             style={customPaperStyle}
             className={`relative mx-auto min-h-[24rem] max-w-xl px-4 font-type sm:px-7 ${
@@ -1635,7 +2042,7 @@ export function SheetCanvas({
             edge="deckle"
             fastener={isTornFromTop ? false : 'binder-clip'}
             shadow="lift"
-            tilt={0.14}
+            tilt={isTornFromTop ? false : 0.08}
             seed={sheet.seed}
             className={commonPadding}
           >
@@ -1664,8 +2071,28 @@ export function SheetCanvas({
       {editable && (
         <SelectionStyleTooltip
           selection={activeSelection}
+          editorSession={editorToolbarSession}
           onApplyPatch={handleApplySelectionPatch}
-          onClose={() => setActiveSelection(null)}
+          onFinishEdit={finishActiveEdit}
+          onEnterEditFromSelection={
+            activeSelection
+              ? () => {
+                  const targetBlockId = activeSelection.blockId;
+                  const endPos = activeSelection.endOffset;
+                  window.getSelection()?.removeAllRanges();
+                  setActiveSelection(null);
+                  setActiveEdit({
+                    kind: 'block',
+                    blockId: targetBlockId,
+                    caret: endPos,
+                  });
+                }
+              : undefined
+          }
+          onClose={() => {
+            window.getSelection()?.removeAllRanges();
+            setActiveSelection(null);
+          }}
         />
       )}
 

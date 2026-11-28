@@ -66,12 +66,16 @@ export function InlineSpanView({
   canPeekRedacted,
   charStart,
   charEnd,
+  onUnredact,
+  onRemoveRedacted,
 }: {
   span: Span;
   seed: number;
   canPeekRedacted: boolean;
   charStart?: number;
   charEnd?: number;
+  onUnredact?: () => void;
+  onRemoveRedacted?: () => void;
 }) {
   const [peeked, setPeeked] = useState(false);
 
@@ -82,15 +86,50 @@ export function InlineSpanView({
 
     if (hasLocalPlaintext && peeked) {
       return (
-        <button
-          type="button"
-          onClick={() => setPeeked(false)}
-          title="点击重新贴上隐私胶带遮住"
-          className="mx-0.5 inline-flex min-h-[30px] items-center gap-1 rounded border border-dashed border-pencil-mark bg-sticky-yellow/65 px-2 py-0.5 font-hand text-[15px] font-bold text-ink transition-transform active:scale-95"
-        >
-          <span>{span.text}</span>
-          <Icon name="eye-off" size={14} className="text-ink-soft" />
-        </button>
+        <span className="mx-0.5 inline-flex min-h-[30px] items-center gap-1 rounded border border-dashed border-pencil-mark bg-sticky-yellow/65 px-2 py-0.5 align-middle font-hand text-[15px] font-bold text-ink">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setPeeked(false);
+            }}
+            title="点击重新贴上隐私胶带遮住"
+            className="inline-flex cursor-pointer items-center gap-1 text-ink active:scale-95"
+          >
+            <span>{span.text}</span>
+            <Icon name="eye-off" size={13} className="text-ink-soft" />
+          </button>
+          {onUnredact && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPeeked(false);
+                onUnredact();
+              }}
+              title="撕掉隐私胶带，恢复为普通文字"
+              aria-label="撕掉隐私胶带恢复原文"
+              className="ms-0.5 inline-flex min-h-6 cursor-pointer items-center rounded-2xs border border-pencil-mark/60 bg-paper px-1.5 font-hand text-xs font-bold text-ink-soft hover:border-ink hover:text-ink active:scale-95"
+            >
+              撕掉胶带
+            </button>
+          )}
+          {onRemoveRedacted && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPeeked(false);
+                onRemoveRedacted();
+              }}
+              title="连同文字整块删除"
+              aria-label="删除此块隐私内容"
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-2xs text-red hover:bg-red/12 active:scale-95"
+            >
+              <Icon name="x" size={13} />
+            </button>
+          )}
+        </span>
       );
     }
 
@@ -432,12 +471,16 @@ export function PolaroidFrame({
   editable,
   onUpdateImage,
   onDeleteImage,
+  onCaptionFocus,
+  onCaptionBlur,
 }: {
   image: ImageBlock;
   seed: number;
   editable: boolean;
   onUpdateImage?: (next: ImageBlock) => void;
   onDeleteImage?: () => void;
+  onCaptionFocus?: () => void;
+  onCaptionBlur?: () => void;
 }) {
   const [maskMode, setMaskMode] = useState(false);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
@@ -574,6 +617,18 @@ export function PolaroidFrame({
             <input
               type="text"
               value={image.caption ?? ''}
+              onFocus={onCaptionFocus}
+              onBlur={onCaptionBlur}
+              onKeyDown={(e) => {
+                if (
+                  e.key === 'Enter' &&
+                  !e.nativeEvent.isComposing &&
+                  e.nativeEvent.keyCode !== 229
+                ) {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }}
               onChange={(e) => onUpdateImage?.({ ...image, caption: e.target.value })}
               placeholder="添加图片说明（选填）…"
               aria-label="图片说明"

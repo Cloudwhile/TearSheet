@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { registerBackHandler } from '@/lib/native/backNavigation';
 import { formatDeadlineBadge, toDatetimeLocalValue } from '@/lib/reminder/deadlineAlarm';
 import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
@@ -112,6 +113,10 @@ export function DeadlinePopover({
 
   useEffect(() => {
     if (!open) return;
+    const unregisterBack = registerBackHandler(60, () => {
+      setOpen(false);
+      return true;
+    });
     const onPointerDownOutside = (e: PointerEvent) => {
       const target = e.target as Node | null;
       if (!target) return;
@@ -120,20 +125,14 @@ export function DeadlinePopover({
       }
       setOpen(false);
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-      }
-    };
     const onScrollOrResize = () => updateFloatingPosition();
 
     document.addEventListener('pointerdown', onPointerDownOutside, true);
-    document.addEventListener('keydown', onKeyDown);
     window.addEventListener('scroll', onScrollOrResize, true);
     window.addEventListener('resize', onScrollOrResize);
     return () => {
+      unregisterBack();
       document.removeEventListener('pointerdown', onPointerDownOutside, true);
-      document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', onScrollOrResize, true);
       window.removeEventListener('resize', onScrollOrResize);
     };
