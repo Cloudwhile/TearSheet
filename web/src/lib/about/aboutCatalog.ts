@@ -1,4 +1,4 @@
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '0.1.0-alpha.1';
 export const APP_LICENSE = 'AGPL-3.0-only';
 export const GITHUB_REPO_SLUG = 'Cloudwhile/TearSheet';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_SLUG}`;
@@ -27,9 +27,9 @@ export interface OpenSourceComponentItem {
 
 export const BUILTIN_RELEASE_NOTES: VersionReleaseNote[] = [
   {
-    version: 'v1.0.0',
+    version: 'v0.1.0-alpha.1',
     publishedAt: '2026-11-28',
-    channel: 'stable',
+    channel: 'preview',
     htmlUrl: `${GITHUB_REPO_URL}/releases`,
     markdown: `### 核心功能一览
 
@@ -143,24 +143,65 @@ export const OPEN_SOURCE_COMPONENTS: OpenSourceComponentItem[] = [
   },
 ];
 
-export function normalizeSemverTuple(raw: string): [number, number, number] | null {
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: string[];
+}
+
+function parseSemverFull(raw: string): ParsedSemver | null {
   const cleaned = raw.trim().replace(/^v/i, '');
-  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)/);
+  const match = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
   if (!match) return null;
-  return [Number(match[1]), Number(match[2]), Number(match[3])];
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split('.') : [],
+  };
+}
+
+export function normalizeSemverTuple(raw: string): [number, number, number] | null {
+  const p = parseSemverFull(raw);
+  return p ? [p.major, p.minor, p.patch] : null;
 }
 
 /**
- * Compares two version strings (`a` vs `b`).
- * Returns `1` if `a > b`, `-1` if `a < b`, and `0` if equal or non-semver.
+ * Compares two SemVer 2.0.0 version strings (`a` vs `b`), including prerelease identifiers
+ * (e.g. `0.1.0-alpha.1` < `0.1.0-alpha.2` < `0.1.0`).
  */
 export function compareSemver(a: string, b: string): -1 | 0 | 1 {
-  const ta = normalizeSemverTuple(a);
-  const tb = normalizeSemverTuple(b);
-  if (!ta || !tb) return 0;
-  for (let i = 0; i < 3; i++) {
-    if (ta[i] > tb[i]) return 1;
-    if (ta[i] < tb[i]) return -1;
+  const pa = parseSemverFull(a);
+  const pb = parseSemverFull(b);
+  if (!pa || !pb) return 0;
+
+  if (pa.major !== pb.major) return pa.major > pb.major ? 1 : -1;
+  if (pa.minor !== pb.minor) return pa.minor > pb.minor ? 1 : -1;
+  if (pa.patch !== pb.patch) return pa.patch > pb.patch ? 1 : -1;
+
+  const preA = pa.prerelease;
+  const preB = pb.prerelease;
+  if (preA.length === 0 && preB.length === 0) return 0;
+  if (preA.length === 0) return 1; // Normal version has higher precedence than prerelease
+  if (preB.length === 0) return -1;
+
+  const len = Math.max(preA.length, preB.length);
+  for (let i = 0; i < len; i++) {
+    const idA = preA[i];
+    const idB = preB[i];
+    if (idA === undefined) return -1;
+    if (idB === undefined) return 1;
+    if (idA === idB) continue;
+
+    const numA = /^\d+$/.test(idA);
+    const numB = /^\d+$/.test(idB);
+    if (numA && numB) {
+      return Number(idA) > Number(idB) ? 1 : -1;
+    }
+    if (numA) return -1;
+    if (numB) return 1;
+    return idA > idB ? 1 : -1;
   }
   return 0;
 }

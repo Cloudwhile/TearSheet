@@ -186,5 +186,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.vars.outputs.version }}
+          name: TearSheet ${{ steps.vars.outputs.version }}
+          prerelease: ${{ contains(steps.vars.outputs.version, '-') }}
           generate_release_notes: true
           files: dist-release/*

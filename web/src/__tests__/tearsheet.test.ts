@@ -236,6 +236,9 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     expect(compareSemver('v1.2.0', '1.0.0')).toBe(1);
     expect(compareSemver('v1.0.0', '1.0.0')).toBe(0);
     expect(compareSemver('0.9.5', '1.0.0')).toBe(-1);
+    expect(compareSemver('v0.1.0', '0.1.0-alpha.1')).toBe(1);
+    expect(compareSemver('v0.1.0-alpha.2', '0.1.0-alpha.1')).toBe(1);
+    expect(compareSemver('v0.1.0-alpha.1', '0.1.0-alpha.1')).toBe(0);
   });
 
   it('formats Relay countdowns accurately and migrates legacy AI routing away from server proxy', () => {
