@@ -211,11 +211,7 @@ export function SettingsWorkspace({
   };
 
   const aiModeLabel =
-    aiConfig.mode === 'server_default'
-      ? '服务端托管默认'
-      : aiConfig.mode === 'client_direct'
-        ? '端侧直连 API/Ollama'
-        : '纯本地离线规则';
+    aiConfig.mode === 'client_direct' ? '端侧直连 API/Ollama' : '纯本地离线规则';
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -316,7 +312,7 @@ export function SettingsWorkspace({
     {
       id: 'ai',
       title: 'AI 结构化落纸引擎',
-      desc: '切换默认托管模型、端侧直连局域网 Ollama / 自定义 API（零 SSRF）或纯离线解析',
+      desc: '切换纯本地离线确定性解析或端侧直连自定义 API / 局域网 Ollama（绝不经中继服转发）',
       badge: aiModeLabel,
       icon: 'bot',
       stock: 'pad',
@@ -707,24 +703,19 @@ export function SettingsWorkspace({
 
             <fieldset className="space-y-3">
               <legend className="font-hand text-sm font-bold text-ink">
-                选择落纸推理路由（3 选 1）：
+                选择端侧落纸排版引擎（2 选 1，中继服不参与任何 AI 推理）：
               </legend>
 
               {[
                 {
-                  id: 'server_default' as const,
-                  title: '服务端托管默认模型（推荐 · 免配置）',
-                  desc: '仅发送脱敏后的占位符结构至 Go 零日志受控接口；未配置云端密钥时自动回退本机解析引擎。',
+                  id: 'local_only' as const,
+                  title: '纯本地离线确定性规则引擎（默认 · 零外发）',
+                  desc: '100% 在本机毫秒级完成清单拆分、重点圈画与隐私胶带替换，无需配置密钥。',
                 },
                 {
                   id: 'client_direct' as const,
-                  title: '端侧直连自定义 API / 局域网 Ollama（零 SSRF）',
-                  desc: '由手机或浏览器直接请求你填写的接口地址（Android 原生走 CapacitorHttp），绝不经公网服务器中转。',
-                },
-                {
-                  id: 'local_only' as const,
-                  title: '纯本地离线确定性规则引擎',
-                  desc: '彻底关闭一切大模型网络调用，100% 在本机毫秒级完成清单拆分与重点标记。',
+                  title: '端侧直连自定义 API / 局域网 Ollama',
+                  desc: '由手机或浏览器直接请求你填写的模型接口（Android 原生走 CapacitorHttp），不经中继服务器。',
                 },
               ].map((opt) => {
                 const selected = aiDraft.mode === opt.id;
@@ -954,11 +945,9 @@ export function SettingsWorkspace({
             <Badge variant="outline" size="sm" seed="audit-ch-badge">
               {currentSheet.stock === 'confidential_kraft'
                 ? '机密牛皮纸 · 0 字节出端'
-                : lastAudit?.usedChannel === 'server_trusted_proxy'
-                  ? '受控代理（仅占位符）'
-                  : lastAudit?.usedChannel === 'client_direct_llm'
-                    ? '端侧直连模型'
-                    : '纯本地离线引擎'}
+                : lastAudit?.usedChannel === 'client_direct_llm'
+                  ? '端侧直连模型'
+                  : '纯本地离线引擎'}
             </Badge>
           </IndexCardHeader>
 
@@ -998,7 +987,7 @@ export function SettingsWorkspace({
 
             <div>
               <h2 className="font-hand text-xs font-bold text-ink">
-                第二层：当前活页「{currentSheet.title}」撕下分享上传 PostgreSQL 前物理剥离后的 JSON
+                第二层：当前活页「{currentSheet.title}」上传限时中继服（Relay）前物理剥离后的报文
               </h2>
               <Paper
                 stock="slip"

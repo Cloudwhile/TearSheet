@@ -235,7 +235,7 @@ export function StudioPage() {
 
     const wsBase = getPublicServerOrigin().replace(/^http/i, 'ws');
     const ws = new WebSocket(
-      `${wsBase}/api/v1/shares/${encodeURIComponent(
+      `${wsBase}/api/v1/relay/${encodeURIComponent(
         shortId,
       )}/ws?nick=${encodeURIComponent('机主本机')}&color=${encodeURIComponent('#3b7a4b')}`,
     );
@@ -1224,6 +1224,7 @@ export function StudioPage() {
             setTearResetKey((k) => k + 1);
           }}
           sheet={activeSheet}
+          onRequestAddPhoto={() => polaroidFileRef.current?.click()}
           onShareUpdated={(meta) =>
             updateActiveSheet((prev) => ({
               ...prev,

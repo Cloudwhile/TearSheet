@@ -1,6 +1,7 @@
 import type { Block, PaperStock, Span, TearSheet } from '@/types/sheet';
 import { createSeededRng, seededTilt } from '@/lib/ink/seededInk';
 import { applyPaperScanPixels } from '@/lib/privacy/imageSanitizer';
+import { resolveRelayAssetUrl } from '@/lib/relay/relayClient';
 
 interface StockPalette {
   paper: string;
@@ -203,7 +204,7 @@ export async function renderSheetToHighResPng(
   const loadedImages = new Map<string, HTMLImageElement>();
   for (const b of sheet.blocks) {
     if (b.type === 'polaroid' && b.image) {
-      const src = b.image.localDataUrl || b.image.remoteUrl;
+      const src = b.image.localDataUrl || resolveRelayAssetUrl(b.image.remoteUrl);
       if (src) {
         const img = await loadSameOriginImage(src);
         if (img) loadedImages.set(b.id, img);

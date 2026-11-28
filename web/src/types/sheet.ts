@@ -206,7 +206,7 @@ export interface WSOutboundEvent {
 }
 
 export interface AIConfig {
-  mode: 'server_default' | 'client_direct' | 'local_only';
+  mode: 'local_only' | 'client_direct';
   customBaseUrl: string;
   customApiKey: string;
   customModel: string;
@@ -217,6 +217,6 @@ export interface PrivacyAuditSnapshot {
   rawExcerpt: string;
   scrubbedSentToAI: string;
   vaultEntries: Array<{ token: string; piiType: PIIType; maskedPreview: string; length: number }>;
-  usedChannel: 'server_trusted_proxy' | 'client_direct_llm' | 'offline_local_parser';
+  usedChannel: 'client_direct_llm' | 'offline_local_parser';
   strippedShareJsonPreview?: string;
 }

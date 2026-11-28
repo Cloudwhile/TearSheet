@@ -16,6 +16,7 @@ import { Mascot, type MascotPose } from '@/components/ui/mascot';
 import { Polaroid, PolaroidCaption, PolaroidImage } from '@/components/ui/polaroid';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
+import { resolveRelayAssetUrl } from '@/lib/relay/relayClient';
 
 export function HandCheckbox({
   checked,
@@ -367,7 +368,7 @@ export function PolaroidFrame({
   );
   const viewportRef = useRef<HTMLDivElement | null>(null);
 
-  const src = image.localDataUrl || image.remoteUrl || '';
+  const src = image.localDataUrl || resolveRelayAssetUrl(image.remoteUrl) || '';
   const masks = image.masks ?? [];
   const tapeSpec = WASHI_TAPE_MAP[image.washiColor ?? 'amber'] ?? WASHI_TAPE_MAP.amber;
 

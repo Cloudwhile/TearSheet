@@ -1,7 +1,6 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { AIConfig, PaperStock, TearSheet } from '@/types/sheet';
 import { assertSheetAllowsNetwork, isConfidentialSheet } from '@/lib/privacy/networkGuard';
-import { getApiBaseUrl } from '@/lib/native/backendOrigin';
 import { parseTextLocallyToSheet } from './localParser';
 
 const STORAGE_KEY_AI = 'tearsheet_ai_config_v1';
@@ -10,9 +9,16 @@ export function loadAIConfig(): AIConfig {
   try {
     const raw = localStorage.getItem(STORAGE_KEY_AI);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AIConfig>;
+      const parsed = JSON.parse(raw) as {
+        mode?: string;
+        customBaseUrl?: string;
+        customApiKey?: string;
+        customModel?: string;
+      };
+      const normalizedMode: AIConfig['mode'] =
+        parsed.mode === 'client_direct' ? 'client_direct' : 'local_only';
       return {
-        mode: parsed.mode ?? 'server_default',
+        mode: normalizedMode,
         customBaseUrl: parsed.customBaseUrl ?? 'http://127.0.0.1:11434/v1',
         customApiKey: parsed.customApiKey ?? '',
         customModel: parsed.customModel ?? 'qwen2.5:7b',
@@ -22,7 +28,7 @@ export function loadAIConfig(): AIConfig {
     // ignore storage errors
   }
   return {
-    mode: 'server_default',
+    mode: 'local_only',
     customBaseUrl: 'http://127.0.0.1:11434/v1',
     customApiKey: '',
     customModel: 'qwen2.5:7b',
@@ -40,15 +46,14 @@ const CLIENT_SYSTEM_PROMPT = `你是「落纸 TearSheet」手绘活页排版引�
 
 export interface StructureResult {
   sheet: TearSheet;
-  channel: 'server_trusted_proxy' | 'client_direct_llm' | 'offline_local_parser';
+  channel: 'client_direct_llm' | 'offline_local_parser';
   fallbackNotice?: string;
 }
 
 /**
- * 3-Way Privacy-Preserving AI Router:
- * 1. `confidential_kraft` or `local_only` or navigator offline -> 100% local rule parser (hard network block on confidential!).
- * 2. `client_direct` (BYOK / LAN Ollama) -> Direct client request (CapacitorHttp on Android bypasses CORS & reaches LAN Ollama; zero SSRF on Go server!).
- * 3. `server_default` -> Calls Go zero-log proxy `/api/v1/ai/structure`, gracefully falling back to local parser if unconfigured.
+ * Pure Client-Side Privacy-Preserving Structuring Router:
+ * 1. `confidential_kraft` or `local_only` or navigator offline -> 100% local deterministic rule parser (zero network!).
+ * 2. `client_direct` (BYOK / LAN Ollama) -> Direct client request (CapacitorHttp on Android; never touches Relay server!).
  */
 export async function structureScrubbedInput(params: {
   scrubbedText: string;
@@ -56,11 +61,9 @@ export async function structureScrubbedInput(params: {
   preferredStock?: PaperStock;
   seed?: number;
   config?: AIConfig;
-  serverBaseUrl?: string;
 }): Promise<StructureResult> {
   const cfg = params.config ?? loadAIConfig();
 
-  // Confidential sheet enforces hard network isolation
   if (params.preferredStock && isConfidentialSheet(params.preferredStock)) {
     const sheet = parseTextLocallyToSheet(params.scrubbedText, {
       preferredStock: 'confidential_kraft',
@@ -73,7 +76,7 @@ export async function structureScrubbedInput(params: {
     };
   }
 
-  if (cfg.mode === 'local_only' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+  if (cfg.mode !== 'client_direct' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
     return {
       sheet: parseTextLocallyToSheet(params.scrubbedText, {
         preferredStock: params.preferredStock,
@@ -83,67 +86,21 @@ export async function structureScrubbedInput(params: {
     };
   }
 
-  // Guard double-check before any network socket opens
   if (params.preferredStock) {
     assertSheetAllowsNetwork(params.preferredStock, 'ai_structure');
   }
 
-  if (cfg.mode === 'client_direct') {
-    try {
-      const sheet = await callClientDirectLLM(cfg, params);
-      return { sheet, channel: 'client_direct_llm' };
-    } catch (err) {
-      return {
-        sheet: parseTextLocallyToSheet(params.scrubbedText, {
-          preferredStock: params.preferredStock,
-          seed: params.seed,
-        }),
-        channel: 'offline_local_parser',
-        fallbackNotice: `直连自定义模型未响应 (${err instanceof Error ? err.message : '网络异常'})，已无缝切换端侧解析器`,
-      };
-    }
-  }
-
-  // Mode: server_default (trusted server .env model, zero URL parameters)
   try {
-    const apiBase = (params.serverBaseUrl ?? getApiBaseUrl()).replace(/\/$/, '');
-    const resp = await fetch(`${apiBase}/api/v1/ai/structure`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        text: params.scrubbedText,
-        burnedImageDataUrl: params.burnedImageDataUrl,
-        preferredStock: params.preferredStock,
-        seed: params.seed,
-      }),
-    });
-
-    if (resp.ok) {
-      const data = (await resp.json()) as { sheet: TearSheet };
-      return {
-        sheet: data.sheet,
-        channel: 'server_trusted_proxy',
-      };
-    }
+    const sheet = await callClientDirectLLM(cfg, params);
+    return { sheet, channel: 'client_direct_llm' };
+  } catch (err) {
     return {
       sheet: parseTextLocallyToSheet(params.scrubbedText, {
         preferredStock: params.preferredStock,
         seed: params.seed,
       }),
       channel: 'offline_local_parser',
-      fallbackNotice:
-        resp.status === 503
-          ? '服务端默认模型未配置密钥，已自动采用端侧零延迟结构化引擎'
-          : '云端模型繁忙，已自动切换端侧结构化引擎',
-    };
-  } catch {
-    return {
-      sheet: parseTextLocallyToSheet(params.scrubbedText, {
-        preferredStock: params.preferredStock,
-        seed: params.seed,
-      }),
-      channel: 'offline_local_parser',
-      fallbackNotice: '当前处于离线或本地预览环境，已由端侧引擎完成结构化排版',
+      fallbackNotice: `直连自定义模型未响应 (${err instanceof Error ? err.message : '网络异常'})，已无缝切换本机解析器`,
     };
   }
 }
@@ -202,7 +159,6 @@ async function callClientDirectLLM(
       headers['Authorization'] = `Bearer ${cfg.customApiKey.trim()}`;
     }
 
-    // Android native container uses CapacitorHttp to bypass WebView CORS & reach LAN Ollama directly!
     if (Capacitor.isNativePlatform()) {
       const res = await CapacitorHttp.post({
         url: endpoint,
@@ -211,7 +167,10 @@ async function callClientDirectLLM(
         connectTimeout: 20000,
         readTimeout: 40000,
       });
-      return { status: res.status, data: typeof res.data === 'string' ? JSON.parse(res.data) : res.data };
+      return {
+        status: res.status,
+        data: typeof res.data === 'string' ? JSON.parse(res.data) : res.data,
+      };
     }
 
     const res = await fetch(endpoint, {

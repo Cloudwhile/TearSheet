@@ -18,6 +18,8 @@ import { buildPittedLeftTearSvgPath } from '@/components/sheet/LeftTornSpineEdge
 import { computeBinderSheetScatter } from '@/components/sheet/BinderSheetItem';
 import { renderMarkdownToSanitizedHtml } from '@/components/common/PaperMarkdown';
 import { compareSemver } from '@/lib/about/aboutCatalog';
+import { formatRemainingRelayDuration, resolveRelayAssetUrl } from '@/lib/relay/relayClient';
+import { loadAIConfig } from '@/lib/ai/aiClient';
 import { icons } from '@/lib/ink/art/icons';
 import { tokenize, validateArt } from '@/lib/ink/art/dsl';
 import type { TearSheet } from '@/types/sheet';
@@ -228,5 +230,19 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     expect(compareSemver('v1.2.0', '1.0.0')).toBe(1);
     expect(compareSemver('v1.0.0', '1.0.0')).toBe(0);
     expect(compareSemver('0.9.5', '1.0.0')).toBe(-1);
+  });
+
+  it('formats Relay countdowns accurately and migrates legacy AI routing away from server proxy', () => {
+    const base = 1_700_000_000_000;
+    expect(formatRemainingRelayDuration(base + 45_000, base)).toBe('45秒');
+    expect(formatRemainingRelayDuration(base + 125_000, base)).toBe('2分 05秒');
+    expect(formatRemainingRelayDuration(base - 1_000, base)).toBe('已到期销毁');
+    expect(resolveRelayAssetUrl('/uploads/abc12345/img_1.webp')).toContain('/uploads/abc12345/img_1.webp');
+
+    localStorage.setItem(
+      'tearsheet_ai_config_v1',
+      JSON.stringify({ mode: 'server_default', customBaseUrl: 'http://127.0.0.1:11434/v1' }),
+    );
+    expect(loadAIConfig().mode).toBe('local_only');
   });
 });

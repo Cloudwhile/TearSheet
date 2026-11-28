@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { QRCodeCanvas } from 'qrcode.react';
 import type { TearSheet } from '@/types/sheet';
@@ -9,22 +9,37 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
 import { Icon } from '@/components/ui/icon';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
-import { burnMasksIntoWebP } from '@/lib/privacy/imageSanitizer';
-import { assertSheetAllowsNetwork, isConfidentialSheet } from '@/lib/privacy/networkGuard';
+import { isConfidentialSheet } from '@/lib/privacy/networkGuard';
 import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
 import {
-  getApiBaseUrl,
   getPublicServerOrigin,
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
+import {
+  destroyRelaySheet,
+  formatRemainingRelayDuration,
+  publishSheetToRelay,
+} from '@/lib/relay/relayClient';
+
+type RelayDeadlineChoice = '15m' | '1h' | '24h' | '7d' | 'sheet_due' | 'custom';
+
+function toLocalDatetimeInputValue(epochMs: number): string {
+  const d = new Date(epochMs);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(
+    d.getHours(),
+  )}:${pad(d.getMinutes())}`;
+}
 
 interface TearShareModalProps {
   open: boolean;
   onClose: () => void;
   sheet: TearSheet;
   onShareUpdated: (meta: TearSheet['shareMeta']) => void;
+  onRequestAddPhoto?: () => void;
 }
 
 export function TearShareModal({
@@ -32,17 +47,30 @@ export function TearShareModal({
   onClose,
   sheet,
   onShareUpdated,
+  onRequestAddPhoto,
 }: TearShareModalProps) {
-  const [ttlHours, setTtlHours] = useState<24 | 168>(24);
+  const formHeadingId = useId();
+  const customDeadlineId = useId();
+  const originInputId = useId();
+
+  const validSheetDue = Boolean(sheet.dueAt && sheet.dueAt > Date.now() + 10_000);
+  const [deadlineChoice, setDeadlineChoice] = useState<RelayDeadlineChoice>(() =>
+    validSheetDue ? 'sheet_due' : '24h',
+  );
+  const [customDeadlineDraft, setCustomDeadlineDraft] = useState<string>(() =>
+    toLocalDatetimeInputValue(Date.now() + 2 * 3600_000),
+  );
   const [allowGuestAppend, setAllowGuestAppend] = useState(
     sheet.shareMeta?.allowGuestAppend ?? false,
   );
   const [busyShare, setBusyShare] = useState(false);
+  const [uploadStage, setUploadStage] = useState<string | null>(null);
   const [busyExport, setBusyExport] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [exportedUrl, setExportedUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [serverOriginDraft, setServerOriginDraft] = useState<string>(() =>
     getPublicServerOrigin(),
   );
@@ -52,57 +80,83 @@ export function TearShareModal({
   const confidential = isConfidentialSheet(sheet);
   const activeShare = sheet.shareMeta;
 
-  const handleCreateLiveShare = async () => {
-    setErrorMsg(null);
-    try {
-      assertSheetAllowsNetwork(sheet, 'create_share_link');
-      setBusyShare(true);
-
-      const stripped = stripSheetForShare(sheet);
-
-      for (const block of stripped.blocks) {
-        if (block.type === 'polaroid' && block.image?.localDataUrl) {
-          block.image.localDataUrl = await burnMasksIntoWebP(
-            block.image.localDataUrl,
-            block.image.masks ?? [],
-            block.image.filter ?? 'normal',
-            sheet.seed,
-          );
-          block.image.masks = [];
-        }
+  const { textBlockCount, imageBlockCount } = useMemo(() => {
+    let txt = 0;
+    let img = 0;
+    for (const b of sheet.blocks) {
+      if (b.type === 'polaroid' && (b.image?.localDataUrl || b.image?.remoteUrl)) {
+        img++;
+      } else if (b.type !== 'divider') {
+        txt++;
       }
+    }
+    return { textBlockCount: txt, imageBlockCount: img };
+  }, [sheet.blocks]);
+
+  useEffect(() => {
+    if (!open || !activeShare?.expiresAt) return;
+    setNowTick(Date.now());
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNowTick(current);
+      if (current >= activeShare.expiresAt) {
+        onShareUpdated(null);
+        setErrorMsg('已到达设定的截止时间，中继服已自动销毁该活页的全部图片与文字。');
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [open, activeShare?.expiresAt, onShareUpdated]);
+
+  const computeRequestedDeadline = (): { expiresAt?: number; ttlSeconds?: number } => {
+    switch (deadlineChoice) {
+      case '15m':
+        return { ttlSeconds: 15 * 60 };
+      case '1h':
+        return { ttlSeconds: 3600 };
+      case '24h':
+        return { ttlSeconds: 24 * 3600 };
+      case '7d':
+        return { ttlSeconds: 7 * 24 * 3600 };
+      case 'sheet_due':
+        if (sheet.dueAt && sheet.dueAt > Date.now() + 5000) {
+          return { expiresAt: sheet.dueAt };
+        }
+        throw new Error('当前活页截止时间已过或未设置，请重新选择限时时长');
+      case 'custom': {
+        const parsed = new Date(customDeadlineDraft).getTime();
+        if (!Number.isFinite(parsed) || parsed <= Date.now() + 5000) {
+          throw new Error('自定义截止时间必须晚于当前时间');
+        }
+        return { expiresAt: parsed };
+      }
+    }
+  };
+
+  const handleCreateLiveShare = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setUploadStage(null);
+    try {
+      const deadlineReq = computeRequestedDeadline();
+      setBusyShare(true);
 
       if (isNativeApp) {
         saveConfiguredServerOrigin(serverOriginDraft);
       }
-      const apiBase = getApiBaseUrl();
-      const resp = await fetch(`${apiBase}/api/v1/shares`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sheet: stripped,
-          ttlHours,
-          allowGuestAppend,
-        }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || `创建短链失败 (${resp.status})`);
-      }
 
-      const clientShareUrl = `${getPublicServerOrigin()}/s/${data.shortId}`;
-      onShareUpdated({
-        shortId: data.shortId,
-        shareUrl: clientShareUrl,
-        ownerToken: data.ownerToken,
-        expiresAt: data.expiresAt,
-        allowGuestAppend: data.allowGuestAppend,
-        rev: data.rev,
+      const meta = await publishSheetToRelay({
+        sheet,
+        expiresAt: deadlineReq.expiresAt,
+        ttlSeconds: deadlineReq.ttlSeconds,
+        allowGuestAppend,
+        onProgress: (stage) => setUploadStage(stage),
       });
+      onShareUpdated(meta);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '撕页分享失败');
+      setErrorMsg(err instanceof Error ? err.message : '图文中继上传失败');
     } finally {
       setBusyShare(false);
+      setUploadStage(null);
     }
   };
 
@@ -111,20 +165,11 @@ export function TearShareModal({
     setErrorMsg(null);
     try {
       setBusyShare(true);
-      const resp = await fetch(`${getApiBaseUrl()}/api/v1/shares/${activeShare.shortId}`, {
-        method: 'DELETE',
-        headers: {
-          'X-Owner-Token': activeShare.ownerToken,
-        },
-      });
-      if (!resp.ok && resp.status !== 404) {
-        const d = await resp.json().catch(() => ({}));
-        throw new Error(d.error || '作废失败');
-      }
+      await destroyRelaySheet(activeShare.shortId, activeShare.ownerToken);
       onShareUpdated(null);
       setConfirmRevoke(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '作废请求失败');
+      setErrorMsg(err instanceof Error ? err.message : '销毁请求失败');
     } finally {
       setBusyShare(false);
     }
@@ -159,22 +204,38 @@ export function TearShareModal({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const presetOptions: Array<{ id: RelayDeadlineChoice; label: string }> = [
+    { id: '15m', label: '15 分钟' },
+    { id: '1h', label: '1 小时' },
+    { id: '24h', label: '24 小时' },
+    { id: '7d', label: '7 天' },
+    ...(validSheetDue ? [{ id: 'sheet_due' as const, label: '跟随本页截止' }] : []),
+    { id: 'custom', label: '指定截止时间' },
+  ];
+
   return (
     <NativeModalDialog
       open={open}
       onClose={onClose}
-      title="撕下这张落纸分享"
-      subtitle="所有黑色隐私胶带将在上传或绘图的瞬间被物理剔除，绝不残留原文"
+      title="撕下这张落纸 · 限时中继"
+      subtitle="向中继服上传脱敏后的图片与文字，到达你设定的截止时间后自动清零销毁全部内容"
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4 font-hand text-sm">
         {errorMsg && (
-          <Paper stock="sticky-pink" rules="none" shadow="slip" tilt={false} className="px-3 py-2 font-bold text-red">
+          <Paper
+            stock="sticky-pink"
+            rules="none"
+            shadow="slip"
+            tilt={false}
+            role="alert"
+            className="px-3 py-2 font-bold text-red"
+          >
             {errorMsg}
           </Paper>
         )}
 
-        {/* Section 1: Realtime No-Login Collaboration Link (`IndexCard` with authentic flag & stack) */}
+        {/* Section 1: Ephemeral Relay Upload & Realtime Collaboration */}
         <IndexCard
           hole={false}
           flag="sky"
@@ -184,20 +245,30 @@ export function TearShareModal({
           className="min-h-0 max-w-none px-4 pt-3 pb-4 text-sm leading-6"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="flex items-center gap-1.5 font-script text-xl font-bold text-ink">
+            <h2
+              id={formHeadingId}
+              className="flex items-center gap-1.5 font-script text-xl font-bold text-ink"
+            >
               <Icon name="link" size={17} className="text-ink-you" />
-              方式一：免登录微信实时协作页
+              方式一：限时图文中继协作（Relay）
             </h2>
             <Badge variant="secondary" size="sm" seed="sync-badge">
-              毫秒级双向同步
+              到期自动销毁
             </Badge>
           </div>
 
           {confidential ? (
-            <Paper stock="kraft" rules="none" edge="deckle" shadow="slip" tilt={false} className="mt-3 flex items-center gap-2 p-3 text-xs text-ink">
+            <Paper
+              stock="kraft"
+              rules="none"
+              edge="deckle"
+              shadow="slip"
+              tilt={false}
+              className="mt-3 flex items-center gap-2 p-3 text-xs text-ink"
+            >
               <Icon name="lock" size={16} className="shrink-0 text-red" />
               <span>
-                当前为「机密牛皮纸」模式，代码层已硬阻断云端短链生成。你仍可使用下方纯本地 Canvas 2D 引擎导出脱敏长图。
+                当前为「机密牛皮纸」模式，代码层已硬阻断中继上传。你仍可使用下方纯本地 Canvas 2D 引擎导出脱敏长图。
               </span>
             </Paper>
           ) : activeShare ? (
@@ -214,19 +285,34 @@ export function TearShareModal({
                 <QRCodeCanvas value={activeShare.shareUrl} size={104} level="M" />
               </Paper>
               <div className="min-w-0 flex-1 space-y-2">
-                <p className="text-xs text-ink-soft">
-                  微信扫码或发给室友/队友，点开免登录即可打勾与盖木柄橡胶章：
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                  <span className="font-bold text-ink">
+                    已上传中继：{textBlockCount} 段文字 · {imageBlockCount} 张图片
+                  </span>
+                  <span className="ll-num rounded-xs bg-hi/70 px-2 py-0.5 font-bold text-ink">
+                    剩余 {formatRemainingRelayDuration(activeShare.expiresAt, nowTick)} 销毁
+                  </span>
+                </div>
+                <p className="ll-num text-xs text-ink-muted">
+                  精确销毁时刻：{new Date(activeShare.expiresAt).toLocaleString('zh-CN')}
                 </p>
                 <div className="flex items-center gap-1.5">
                   <Input
                     type="text"
                     readOnly
+                    name="relayShareUrl"
                     seed="share-url-input"
                     value={activeShare.shareUrl}
-                    aria-label="实时协作短链"
+                    aria-label="限时中继短链"
                     className="flex-1 font-mono text-xs"
                   />
-                  <Button type="button" variant="default" size="sm" seed="copy-share-url" onClick={copyLink}>
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    seed="copy-share-url"
+                    onClick={copyLink}
+                  >
                     <Icon name={copied ? 'check' : 'copy'} size={14} />
                     {copied ? '已复制' : '复制'}
                   </Button>
@@ -238,7 +324,7 @@ export function TearShareModal({
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 font-bold text-ink-you underline"
                   >
-                    <span>新标签页模拟好友点开</span>
+                    <span>新标签页打开中继页</span>
                     <Icon name="arrow-up-right" size={13} />
                   </a>
                   {!confirmRevoke ? (
@@ -247,11 +333,16 @@ export function TearShareModal({
                       onClick={() => setConfirmRevoke(true)}
                       className="cursor-pointer font-bold text-red hover:underline"
                     >
-                      一键撕毁作废短链
+                      立即销毁全部中继内容
                     </button>
                   ) : (
                     <span className="inline-flex items-center gap-2">
-                      <Button type="button" variant="ghost" size="xs" onClick={() => setConfirmRevoke(false)}>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setConfirmRevoke(false)}
+                      >
                         取消
                       </Button>
                       <Button
@@ -262,7 +353,7 @@ export function TearShareModal({
                         onClick={handleRevokeShare}
                       >
                         <Icon name="trash" size={12} />
-                        确认物理销毁
+                        确认清零销毁
                       </Button>
                     </span>
                   )}
@@ -270,18 +361,42 @@ export function TearShareModal({
               </div>
             </div>
           ) : (
-            <div className="mt-3 space-y-3">
+            <form
+              onSubmit={handleCreateLiveShare}
+              aria-labelledby={formHeadingId}
+              className="mt-3 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xs bg-slip/80 px-3 py-2 text-xs text-ink-soft">
+                <span>
+                  待上传内容：<strong className="text-ink">{textBlockCount}</strong> 段文字 ·{' '}
+                  <strong className="text-ink">{imageBlockCount}</strong> 张脱敏 WebP 图片
+                </span>
+                {onRequestAddPhoto && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    seed="relay-add-photo"
+                    onClick={onRequestAddPhoto}
+                  >
+                    <Icon name="image" size={13} />
+                    添加图片
+                  </Button>
+                )}
+              </div>
+
               {isNativeApp && (
                 <div className="space-y-1">
-                  <label
-                    htmlFor="native-sync-origin-input"
-                    className="block text-xs font-bold text-ink"
-                  >
-                    协作后端地址（Android 客户端同步服务 BaseURL）：
-                  </label>
+                  <Label htmlFor={originInputId} className="block text-xs font-bold text-ink">
+                    中继服务器地址（Relay BaseURL）：
+                  </Label>
                   <Input
-                    id="native-sync-origin-input"
+                    id={originInputId}
+                    name="relayServerOrigin"
                     type="url"
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
                     seed="native-sync-origin"
                     value={serverOriginDraft}
                     onChange={(e) => setServerOriginDraft(e.target.value)}
@@ -291,52 +406,86 @@ export function TearShareModal({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-ink-soft">
-                <div className="flex items-center gap-1.5">
-                  <span>有效期：</span>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={ttlHours === 24 ? 'secondary' : 'outline'}
-                    seed="ttl-24"
-                    onClick={() => setTtlHours(24)}
-                  >
-                    24 小时销毁
-                  </Button>
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant={ttlHours === 168 ? 'secondary' : 'outline'}
-                    seed="ttl-168"
-                    onClick={() => setTtlHours(168)}
-                  >
-                    7 天销毁
-                  </Button>
+              <fieldset className="space-y-2">
+                <legend className="text-xs font-bold text-ink">
+                  设定中继保留时限（到达截止时间后服务器立即销毁图文）：
+                </legend>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {presetOptions.map((opt) => (
+                    <Button
+                      key={opt.id}
+                      type="button"
+                      size="xs"
+                      variant={deadlineChoice === opt.id ? 'secondary' : 'outline'}
+                      seed={`ttl-${opt.id}`}
+                      onClick={() => setDeadlineChoice(opt.id)}
+                    >
+                      {opt.label}
+                    </Button>
+                  ))}
                 </div>
 
+                {deadlineChoice === 'sheet_due' && sheet.dueAt && (
+                  <p className="ll-num text-xs text-ink-soft">
+                    将于本页截止时刻{' '}
+                    <strong className="text-ink">
+                      {new Date(sheet.dueAt).toLocaleString('zh-CN')}
+                    </strong>{' '}
+                    自动清零销毁
+                  </p>
+                )}
+
+                {deadlineChoice === 'custom' && (
+                  <div className="space-y-1 pt-1">
+                    <Label
+                      htmlFor={customDeadlineId}
+                      className="block text-xs font-bold text-ink"
+                    >
+                      精确销毁截止时间：
+                    </Label>
+                    <Input
+                      id={customDeadlineId}
+                      name="customExpiresAt"
+                      type="datetime-local"
+                      required
+                      seed="relay-custom-deadline"
+                      value={customDeadlineDraft}
+                      onChange={(e) => setCustomDeadlineDraft(e.target.value)}
+                      className="ll-num text-xs"
+                    />
+                  </div>
+                )}
+              </fieldset>
+
+              <div className="flex items-center justify-between pt-0.5 text-xs">
                 <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 font-bold text-ink">
                   <Checkbox
                     checked={allowGuestAppend}
                     seed="guest-append-chk"
                     onCheckedChange={(v) => setAllowGuestAppend(v === true)}
                   />
-                  <span>允许协作者补充新条目</span>
+                  <span>允许协作者在有效期内补充待办条目</span>
                 </label>
               </div>
 
+              {uploadStage && (
+                <p role="status" className="text-xs font-bold text-ink-you">
+                  {uploadStage}
+                </p>
+              )}
+
               <Button
-                type="button"
+                type="submit"
                 variant="default"
                 size="lg"
                 seed="create-live-share"
                 disabled={busyShare}
-                onClick={handleCreateLiveShare}
                 className="min-h-11 w-full"
               >
                 <Icon name="scissors" size={16} />
-                {busyShare ? '正在物理剔除隐私并生成短链…' : '撕下生成免登录协作短链'}
+                {busyShare ? uploadStage || '正在上传图文至中继服…' : '上传图文并生成限时中继短链'}
               </Button>
-            </div>
+            </form>
           )}
         </IndexCard>
 
@@ -357,7 +506,7 @@ export function TearShareModal({
                 方式二：导出 3x 高清手账长图（Canvas 2D 原生渲染）
               </h2>
               <p className="mt-0.5 text-xs text-ink-soft">
-                不依赖易丢字白屏的 SVG foreignObject，微信与安卓 WebView 100% 字体完整清晰
+                纯端侧离线绘制，不经过任何服务器，微信与安卓 WebView 100% 字体完整清晰
               </p>
             </div>
             <Button

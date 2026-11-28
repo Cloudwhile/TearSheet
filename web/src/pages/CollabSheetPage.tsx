@@ -15,6 +15,8 @@ import { StampButton, StampSurface } from '@/components/ui/stamp-button';
 import { Icon } from '@/components/ui/icon';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
+import { getApiBaseUrl, getPublicServerOrigin } from '@/lib/native/backendOrigin';
+import { formatRemainingRelayDuration } from '@/lib/relay/relayClient';
 
 interface CollabSheetPageProps {
   shortId: string;
@@ -26,6 +28,8 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
   const [nickDraft, setNickDraft] = useState(persona.nickname);
 
   const [sheet, setSheet] = useState<TearSheet | null>(null);
+  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [allowGuestAppend, setAllowGuestAppend] = useState(false);
   const [rev, setRev] = useState(1);
   const [onlinePens, setOnlinePens] = useState<PenPresence[]>([]);
@@ -39,10 +43,10 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
     let cancelled = false;
     (async () => {
       try {
-        const res = await fetch(`/api/v1/shares/${encodeURIComponent(shortId)}`);
+        const res = await fetch(`${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}`);
         if (!res.ok) {
           if (!cancelled) {
-            setRevokedOrMissing('这张落纸已到期自动销毁，或已被机主撕毁作废。');
+            setRevokedOrMissing('这张落纸已到达截止时间自动销毁，或已被机主撕毁作废。');
             setLoading(false);
           }
           return;
@@ -50,6 +54,7 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
         const data = await res.json();
         if (!cancelled) {
           setSheet(data.sheet);
+          if (typeof data.expiresAt === 'number') setExpiresAt(data.expiresAt);
           setAllowGuestAppend(Boolean(data.allowGuestAppend));
           setRev(data.rev ?? 1);
           setLoading(false);
@@ -67,14 +72,28 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
   }, [shortId]);
 
   useEffect(() => {
+    if (!expiresAt || revokedOrMissing) return;
+    const timer = setInterval(() => {
+      const current = Date.now();
+      setNowTick(current);
+      if (current >= expiresAt) {
+        setSheet(null);
+        setRevokedOrMissing('已到达客户端设定的截止时间，中继图文内容已全部销毁。');
+        wsRef.current?.close();
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [expiresAt, revokedOrMissing]);
+
+  useEffect(() => {
     if (revokedOrMissing) return;
     let disposed = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       if (disposed) return;
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/api/v1/shares/${encodeURIComponent(
+      const wsBase = getPublicServerOrigin().replace(/^http/i, 'ws');
+      const url = `${wsBase}/api/v1/relay/${encodeURIComponent(
         shortId,
       )}/ws?nick=${encodeURIComponent(persona.nickname)}&color=${encodeURIComponent(
         persona.inkColor,
@@ -100,6 +119,7 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
           const msg = JSON.parse(String(ev.data)) as WSOutboundEvent;
           if (msg.type === 'snapshot' || msg.type === 'sheet_patch') {
             if (msg.sheet) setSheet(msg.sheet);
+            if (typeof msg.expiresAt === 'number') setExpiresAt(msg.expiresAt);
             if (typeof msg.rev === 'number') setRev(msg.rev);
             if (typeof msg.allowGuestAppend === 'boolean') {
               setAllowGuestAppend(msg.allowGuestAppend);
@@ -108,7 +128,7 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
           } else if (msg.type === 'presence') {
             setOnlinePens(msg.pens ?? []);
           } else if (msg.type === 'sheet_revoked') {
-            setRevokedOrMissing(msg.message || '这张落纸已被机主撕毁失效');
+            setRevokedOrMissing(msg.message || '已到达截止时间或已被机主销毁');
             setSheet(null);
           }
         } catch {
@@ -151,7 +171,7 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
         return;
       }
 
-      const res = await fetch(`/api/v1/shares/${encodeURIComponent(shortId)}/ops`, {
+      const res = await fetch(`${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}/ops`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(op),
@@ -272,7 +292,13 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-2.5 font-hand text-xs">
+        <div className="flex flex-wrap items-center gap-2 font-hand text-xs">
+          {expiresAt && sheet && (
+            <span className="ll-num inline-flex items-center gap-1 rounded-full bg-hi/75 px-2.5 py-1 font-bold text-ink">
+              <Icon name="clock" size={13} className="text-marker" />
+              <span>剩余 {formatRemainingRelayDuration(expiresAt, nowTick)} 销毁</span>
+            </span>
+          )}
           <span className="ll-num inline-flex items-center gap-1.5 rounded-full bg-paper-shade/80 px-2.5 py-1 font-bold text-ink-soft">
             {wsConnected ? (
               <Icon name="wifi" size={14} className="text-green" />

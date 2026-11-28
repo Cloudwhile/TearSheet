@@ -34,7 +34,7 @@ export const BUILTIN_RELEASE_NOTES: VersionReleaseNote[] = [
     markdown: `### 核心更新摘要
 
 - **端侧四层零明文防线**：支持手机号、18 位身份证（\`ISO 7064 Mod 11-2\` 校验）、学号、邮箱、取件码与自定义敏感词入纸前置拦截，自动贴上手撕黑色隐私胶带。
-- **手绘活页夹与左脊撕页**：移动端活页夹采用打孔纸页自然散落叠放与两段式抽起动效；支持从左侧装订孔撕下导出 \`3x DPR\` 高清长图或生成免登录实时协作短链。
+- **手绘活页夹与左脊撕页**：移动端活页夹采用打孔纸页自然散落叠放与两段式抽起动效；支持从左侧装订孔撕下导出 \`3x DPR\` 高清长图，或将脱敏图文上传至**限时中继服（Relay）**，到达客户端设定的截止时间后自动清零销毁。
 - **自由文字批注与普通备忘录**：新增无复选框纯手写普通备忘录；划选任意文字即可弹出悬浮工具栏调整字色、荧光底色、字号、粗斜下划线与红笔圈重点；支持长按待办自由拖拽排序。
 - **双粒度截止时间与桌铃提醒**：整张活页与单条待办均可独立设置截止时间，到期前按自定义分钟数自动触发清脆桌铃。
 - **Android 桌面小组件与原生桥接**：支持应用内一键固定活页小组件到系统主屏幕，桌面直接勾选并通过 \`WorkManager\` 可靠双向同步。
@@ -45,7 +45,7 @@ export const BUILTIN_RELEASE_NOTES: VersionReleaseNote[] = [
 | 模块 | 运行栈 | 许可协议 |
 | :--- | :--- | :--- |
 | 客户端工作台 | React 19 + TypeScript + Capacitor 6 | \`AGPL-3.0-only\` |
-| 实时协作后端 | Go 1.24 + PostgreSQL 17 + WebSocket | \`AGPL-3.0-only\` |
+| 限时图文中继服 | Go 1.24 + WebSocket（默认内存零库，可选 PostgreSQL） | \`AGPL-3.0-only\` |
 | 全局手写字体 | 霞鹜文楷 LXGW WenKai Lite \`v1.500\` | \`OFL-1.1\` |`,
   },
 ];
@@ -137,8 +137,8 @@ export const OPEN_SOURCE_COMPONENTS: OpenSourceComponentItem[] = [
     version: '5.2.1 / 5.7.2 / 1.8.13',
     layer: 'Go 服务端',
     license: 'MIT / ISC',
-    homepage: 'https://github.com/jackc/pgx',
-    usage: '构建零日志受控代理路由、PostgreSQL 高并发原子事务与多端实时协作广播。',
+    homepage: 'https://github.com/go-chi/chi',
+    usage: '构建轻量零日志限时图文中继服（Relay）、精确截止时间自毁调度、多端 WebSocket 同步与可选 PostgreSQL 存储。',
     copyright: 'Copyright (c) Peter Kieltyka, Jack Christensen, Coder Technologies Inc.',
   },
 ];
