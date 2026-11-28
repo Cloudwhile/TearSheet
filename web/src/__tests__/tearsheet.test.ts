@@ -16,6 +16,8 @@ import { applyStylePatchToRange } from '@/lib/ink/spanRangeStyler';
 import { scanDueAlarms } from '@/lib/reminder/deadlineAlarm';
 import { buildPittedLeftTearSvgPath } from '@/components/sheet/LeftTornSpineEdge';
 import { computeBinderSheetScatter } from '@/components/sheet/BinderSheetItem';
+import { renderMarkdownToSanitizedHtml } from '@/components/common/PaperMarkdown';
+import { compareSemver } from '@/lib/about/aboutCatalog';
 import { icons } from '@/lib/ink/art/icons';
 import { tokenize, validateArt } from '@/lib/ink/art/dsl';
 import type { TearSheet } from '@/types/sheet';
@@ -197,5 +199,34 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     expect(s1.angleDeg).toBeGreaterThan(0);
     expect(s2.angleDeg).toBeLessThan(0);
     expect(s0.offsetX).not.toBe(s1.offsetX);
+  });
+
+  it('renders release-note Markdown cleanly while stripping XSS elements and unsafe URLs', () => {
+    const md = [
+      '## v1.1.0 更新日志',
+      '- 新增 **关于页** 与 `Markdown` 渲染',
+      '- [x] 已完成安全消毒',
+      '- [危险链接](javascript:alert(1)) 与 [正常仓库](https://github.com/Cloudwhile/TearSheet)',
+      '',
+      '<script>window.__xss = 1</script><img src="x" onerror="alert(1)" />',
+      '',
+      '| 组件 | 协议 |',
+      '| :--- | ---: |',
+      '| 霞鹜文楷 | OFL-1.1 |',
+    ].join('\n');
+
+    const html = renderMarkdownToSanitizedHtml(md);
+    expect(html).toContain('<h3');
+    expect(html).toContain('<strong>关于页</strong>');
+    expect(html).toContain('<code class="ts-md-inline-code">Markdown</code>');
+    expect(html).toContain('<table class="ts-md-table">');
+    expect(html).toContain('href="https://github.com/Cloudwhile/TearSheet"');
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('<script');
+    expect(html).not.toContain('onerror');
+
+    expect(compareSemver('v1.2.0', '1.0.0')).toBe(1);
+    expect(compareSemver('v1.0.0', '1.0.0')).toBe(0);
+    expect(compareSemver('0.9.5', '1.0.0')).toBe(-1);
   });
 });

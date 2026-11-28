@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useMemo, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import type {
   AIConfig,
   PrivacyAuditSnapshot,
@@ -10,6 +11,20 @@ import {
   playDeskBellChime,
 } from '@/lib/reminder/deadlineAlarm';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
+import {
+  APP_LICENSE,
+  APP_VERSION,
+  BUILTIN_RELEASE_NOTES,
+  compareSemver,
+  GHCR_IMAGE_REF,
+  GITHUB_RELEASES_API,
+  GITHUB_REPO_SLUG,
+  GITHUB_REPO_URL,
+  OPEN_SOURCE_COMPONENTS,
+  type VersionReleaseNote,
+} from '@/lib/about/aboutCatalog';
+import { TearSheetLogo } from '@/components/common/TearSheetLogo';
+import { PaperMarkdown } from '@/components/common/PaperMarkdown';
 import { Paper } from '@/components/ui/paper';
 import {
   IndexCard,
@@ -31,7 +46,8 @@ export type SettingsSubPage =
   | 'ai'
   | 'lexicon'
   | 'inspector'
-  | 'data';
+  | 'data'
+  | 'about';
 
 const LEAD_MINUTE_PRESETS = [1, 5, 10, 15, 30, 60];
 
@@ -83,6 +99,18 @@ export function SettingsWorkspace({
   const [wordsText, setWordsText] = useState(() => customWords.join('，'));
   const [confirmReset, setConfirmReset] = useState(false);
 
+  const ossSectionId = useId();
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateState, setUpdateState] = useState<{
+    status: 'idle' | 'up_to_date' | 'update_available' | 'error';
+    message: string;
+    checkedAt?: string;
+    latestNote?: VersionReleaseNote;
+  }>({
+    status: 'idle',
+    message: '点击「检查版本更新」可实时查询 GitHub Releases 最新版本与更新说明',
+  });
+
   useEffect(() => {
     setRemDraft(reminderSettings);
   }, [reminderSettings]);
@@ -94,6 +122,12 @@ export function SettingsWorkspace({
   useEffect(() => {
     setWordsText(customWords.join('，'));
   }, [customWords]);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  }, [subPage]);
 
   const upcomingDeadlines = useMemo(() => {
     const items: Array<{
@@ -183,12 +217,88 @@ export function SettingsWorkspace({
         ? '端侧直连 API/Ollama'
         : '纯本地离线规则';
 
+  const handleCheckUpdate = async () => {
+    setCheckingUpdate(true);
+    const checkedTime = new Date().toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+    try {
+      const res = await fetch(GITHUB_RELEASES_API, {
+        headers: { Accept: 'application/vnd.github+json' },
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const releases = (await res.json()) as Array<{
+        tag_name?: string;
+        name?: string;
+        body?: string;
+        prerelease?: boolean;
+        published_at?: string;
+        html_url?: string;
+        assets?: Array<{ name?: string; browser_download_url?: string }>;
+      }>;
+
+      if (!Array.isArray(releases) || releases.length === 0) {
+        setUpdateState({
+          status: 'up_to_date',
+          checkedAt: checkedTime,
+          message: `当前已是最新版本 v${APP_VERSION}（远程仓库暂无更高发行版）`,
+        });
+        return;
+      }
+
+      const top = releases[0];
+      const remoteTag = (top.tag_name || top.name || `v${APP_VERSION}`).trim();
+      const apkAsset = (top.assets ?? []).find((a) =>
+        (a.name ?? '').toLowerCase().endsWith('.apk'),
+      );
+      const remoteNote: VersionReleaseNote = {
+        version: remoteTag.startsWith('v') ? remoteTag : `v${remoteTag}`,
+        publishedAt: top.published_at ? top.published_at.slice(0, 10) : '最新签发',
+        channel: top.prerelease ? 'preview' : 'stable',
+        htmlUrl: top.html_url || `${GITHUB_REPO_URL}/releases`,
+        apkDownloadUrl: apkAsset?.browser_download_url,
+        markdown:
+          top.body && top.body.trim().length > 0
+            ? top.body
+            : BUILTIN_RELEASE_NOTES[0].markdown,
+      };
+
+      const cmp = compareSemver(remoteTag, APP_VERSION);
+      if (cmp > 0) {
+        setUpdateState({
+          status: 'update_available',
+          checkedAt: checkedTime,
+          message: `发现新版本 ${remoteNote.version}，可在下方阅读更新日志并前往下载`,
+          latestNote: remoteNote,
+        });
+      } else {
+        setUpdateState({
+          status: 'up_to_date',
+          checkedAt: checkedTime,
+          message: `当前已是最新版本 v${APP_VERSION}`,
+          latestNote: remoteNote,
+        });
+      }
+    } catch {
+      setUpdateState({
+        status: 'error',
+        checkedAt: checkedTime,
+        message: `暂无法连接 GitHub Releases，以下展示本机内置 v${APP_VERSION} 版本说明`,
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   const hubEntries: ReadonlyArray<{
     id: Exclude<SettingsSubPage, 'hub'>;
     title: string;
     desc: string;
     badge: string;
-    icon: 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive';
+    icon: 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive' | 'info';
     stock: 'paper' | 'pad' | 'kraft' | 'graph' | 'slip';
     tilt: number;
   }> = [
@@ -238,6 +348,15 @@ export function SettingsWorkspace({
       icon: 'archive',
       stock: 'slip',
       tilt: -0.3,
+    },
+    {
+      id: 'about',
+      title: '关于',
+      desc: '查看落纸品牌标志、当前版本与版本更新说明（Markdown 渲染）、开源协议及组件致谢',
+      badge: `v${APP_VERSION}`,
+      icon: 'info',
+      stock: 'paper',
+      tilt: 0.34,
     },
   ];
 
@@ -298,7 +417,7 @@ export function SettingsWorkspace({
           </Button>
         ) : (
           <Badge variant="outline" size="sm" seed="settings-count-chip">
-            5 项功能入口
+            6 项功能入口
           </Badge>
         )}
       </Paper>
@@ -987,6 +1106,232 @@ export function SettingsWorkspace({
             )}
           </div>
         </Paper>
+      )}
+
+      {subPage === 'about' && (
+        <div className="space-y-4">
+          <Paper
+            as="section"
+            stock="paper"
+            rules="ruled"
+            edge={{ bottom: 'torn' }}
+            tape="top"
+            curl
+            shadow="paper"
+            tilt={-0.15}
+            seed="sheet-settings-about-brand"
+            className="px-6 pt-6 pb-7 ps-11 sm:px-9 sm:ps-13"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <TearSheetLogo
+                variant="full"
+                badgeText={`v${APP_VERSION}`}
+                subtitle="端侧先洗后传 · 手绘活页备忘 · 免登录撕页实时协作"
+              />
+              <Badge variant="secondary" seed="about-lic-badge">
+                {APP_LICENSE}
+              </Badge>
+            </div>
+
+            <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-dashed border-pencil-mark pt-4 font-hand text-sm sm:grid-cols-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="font-bold text-ink">当前版本</dt>
+                <dd className="ll-num text-ink-soft">
+                  v{APP_VERSION}（{Capacitor.isNativePlatform() ? 'Android 客户端' : 'Web 工作台'}）
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="font-bold text-ink">开源许可</dt>
+                <dd className="text-ink-soft">GNU AGPL v3.0</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="font-bold text-ink">源码仓库</dt>
+                <dd className="truncate">
+                  <a
+                    href={GITHUB_REPO_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold text-ink-you underline underline-offset-3"
+                  >
+                    {GITHUB_REPO_SLUG}
+                  </a>
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="font-bold text-ink">容器镜像</dt>
+                <dd className="truncate font-mono text-xs text-ink-soft">{GHCR_IMAGE_REF}</dd>
+              </div>
+            </dl>
+          </Paper>
+
+          <Paper
+            as="section"
+            stock="pad"
+            rules="none"
+            edge={{ top: 'torn', bottom: 'torn' }}
+            fastener="clip"
+            fastenerTone="tomato"
+            shadow="pad"
+            tilt={0.14}
+            seed="sheet-settings-about-updates"
+            className="space-y-4 px-6 pt-8 pb-8 sm:px-8"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-dashed border-pencil-mark pb-3.5">
+              <div>
+                <h2 className="flex items-center gap-2 font-script text-[1.55rem] leading-7 font-bold text-ink">
+                  <Icon name="sparkles" size={19} className="text-marker" />
+                  版本更新与发行说明
+                </h2>
+                <p className="mt-1 flex items-center gap-1.5 font-hand text-xs text-ink-soft sm:text-sm">
+                  <Icon
+                    name={
+                      updateState.status === 'update_available'
+                        ? 'bell'
+                        : updateState.status === 'up_to_date'
+                          ? 'check'
+                          : 'info'
+                    }
+                    size={14}
+                    className={
+                      updateState.status === 'update_available'
+                        ? 'shrink-0 text-marker'
+                        : updateState.status === 'up_to_date'
+                          ? 'shrink-0 text-green'
+                          : 'shrink-0 text-ink-muted'
+                    }
+                  />
+                  <span>
+                    {updateState.message}
+                    {updateState.checkedAt ? `（核验于 ${updateState.checkedAt}）` : ''}
+                  </span>
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {updateState.status === 'update_available' && updateState.latestNote?.htmlUrl && (
+                  <Button asChild variant="outline" size="sm" seed="open-release-link">
+                    <a
+                      href={updateState.latestNote.apkDownloadUrl || updateState.latestNote.htmlUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      <Icon name="download" size={14} />
+                      获取 {updateState.latestNote.version}
+                    </a>
+                  </Button>
+                )}
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  disabled={checkingUpdate}
+                  seed="btn-check-release-update"
+                  onClick={() => void handleCheckUpdate()}
+                >
+                  <Icon
+                    name="rotate-ccw-clock"
+                    size={14}
+                    className={checkingUpdate ? 'animate-spin' : ''}
+                  />
+                  {checkingUpdate ? '正在检查…' : '检查版本更新'}
+                </Button>
+              </div>
+            </div>
+
+            {(() => {
+              const activeNote = updateState.latestNote ?? BUILTIN_RELEASE_NOTES[0];
+              return (
+                <article className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Badge variant="default" size="sm" seed={`ver:${activeNote.version}`}>
+                        {activeNote.version}
+                      </Badge>
+                      <Badge variant="outline" size="sm" seed={`ch:${activeNote.channel}`}>
+                        {activeNote.channel === 'stable' ? '正式版' : '预览版'}
+                      </Badge>
+                    </div>
+                    <span className="ll-num font-hand text-xs text-ink-muted">
+                      发布日期：{activeNote.publishedAt}
+                    </span>
+                  </div>
+
+                  <Paper
+                    stock="slip"
+                    rules="none"
+                    shadow="slip"
+                    tilt={false}
+                    seed={`md-release-note:${activeNote.version}`}
+                    className="px-4 py-3.5 sm:px-5"
+                  >
+                    <PaperMarkdown markdown={activeNote.markdown} />
+                  </Paper>
+                </article>
+              );
+            })()}
+          </Paper>
+
+          <IndexCard
+            as="section"
+            aria-labelledby={ossSectionId}
+            hole={false}
+            flag="sky"
+            stack={1}
+            tilt={-0.12}
+            seed="sheet-settings-about-oss"
+            className="min-h-0 max-w-none space-y-3 px-5 pt-3.5 pb-6 text-sm leading-6"
+          >
+            <IndexCardHeader className="h-auto pb-1">
+              <IndexCardTitle id={ossSectionId} className="flex items-center gap-2 text-[1.5rem]">
+                <Icon name="book-open" size={19} className="text-ink-you" />
+                开源组件与许可致谢
+              </IndexCardTitle>
+              <Badge variant="outline" size="sm" seed="oss-count-chip">
+                共 {OPEN_SOURCE_COMPONENTS.length} 项核心依赖
+              </Badge>
+            </IndexCardHeader>
+
+            <IndexCardContent className="space-y-2">
+              <p className="font-hand text-xs text-ink-soft sm:text-sm">
+                落纸基于自由与开源软件构建，轻点任意组件条目可展开查看其职责、上游仓库与版权许可声明。
+              </p>
+
+              <div className="ts-oss-accordion pt-1">
+                {OPEN_SOURCE_COMPONENTS.map((comp, idx) => (
+                  <details key={comp.id} open={idx === 0}>
+                    <summary className="font-hand text-sm text-ink">
+                      <span className="min-w-0 flex-1 truncate font-bold text-ink">
+                        {comp.name}
+                      </span>
+                      <span className="ll-num shrink-0 text-xs text-ink-muted">
+                        v{comp.version}
+                      </span>
+                      <Badge variant="secondary" size="sm" seed={`lic:${comp.id}`}>
+                        {comp.license}
+                      </Badge>
+                    </summary>
+                    <div className="space-y-1.5 ps-5 pb-3 font-hand text-xs leading-5.5 text-ink-soft sm:text-sm">
+                      <p>{comp.usage}</p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
+                        <span>
+                          所属层级：<strong className="text-ink">{comp.layer}</strong> · {comp.copyright}
+                        </span>
+                        <a
+                          href={comp.homepage}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-bold text-ink-you underline underline-offset-2"
+                        >
+                          访问项目主页 ↗
+                        </a>
+                      </div>
+                    </div>
+                  </details>
+                ))}
+              </div>
+            </IndexCardContent>
+          </IndexCard>
+        </div>
       )}
     </div>
   );
