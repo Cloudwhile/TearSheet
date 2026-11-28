@@ -6,15 +6,19 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.ActionMode;
+import android.view.KeyEvent;
 import android.view.Menu;
 import android.view.MenuItem;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
 import com.getcapacitor.BridgeActivity;
@@ -28,6 +32,7 @@ public class MainActivity extends BridgeActivity {
     private volatile boolean suppressFloatingTextMenu = false;
     private static volatile long lastWindowFocusLostAt = 0L;
     private OnBackPressedCallback hardwareBackCallback;
+    private boolean lastImeVisible = false;
 
     public static long getLastWindowFocusLostAt() {
         return lastWindowFocusLostAt;
@@ -47,6 +52,11 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
+
+        @JavascriptInterface
+        public void minimizeAppToBack() {
+            runOnUiThread(() -> moveTaskToBack(true));
+        }
     }
 
     @Override
@@ -59,8 +69,7 @@ public class MainActivity extends BridgeActivity {
             public void handleOnBackPressed() {
                 WebView webView = getBridge() != null ? getBridge().getWebView() : null;
                 if (webView == null) {
-                    setEnabled(false);
-                    getOnBackPressedDispatcher().onBackPressed();
+                    moveTaskToBack(true);
                     return;
                 }
                 webView.evaluateJavascript(
@@ -69,29 +78,42 @@ public class MainActivity extends BridgeActivity {
                         if ("true".equals(result)) {
                             return;
                         }
-                        if (webView.canGoBack()) {
-                            webView.goBack();
-                            return;
-                        }
-                        setEnabled(false);
-                        getOnBackPressedDispatcher().onBackPressed();
+                        // Root double-back confirmation passed: smoothly background task without
+                        // getting trapped in stale WebView history or disabling future back callbacks.
+                        moveTaskToBack(true);
                     }
                 );
             }
         };
         getOnBackPressedDispatcher().addCallback(this, hardwareBackCallback);
 
-        // Harmonize Android system bars with sage linen desk (#A8C8BB)
+        // Harmonize Android system bars with sage linen desk (#A8C8BB) & track IME dismiss events
         Window window = getWindow();
         if (window != null) {
             window.setStatusBarColor(Color.parseColor("#A8C8BB"));
             window.setNavigationBarColor(Color.parseColor("#F8F5EE"));
+            View decorView = window.getDecorView();
             WindowInsetsControllerCompat controller =
-                WindowCompat.getInsetsController(window, window.getDecorView());
+                WindowCompat.getInsetsController(window, decorView);
             if (controller != null) {
                 controller.setAppearanceLightStatusBars(true);
                 controller.setAppearanceLightNavigationBars(true);
             }
+
+            ViewCompat.setOnApplyWindowInsetsListener(decorView, (v, insets) -> {
+                boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
+                if (lastImeVisible && !imeVisible && hasWindowFocus()) {
+                    WebView wv = getBridge() != null ? getBridge().getWebView() : null;
+                    if (wv != null) {
+                        wv.post(() -> wv.evaluateJavascript(
+                            "(function(){ try { if (typeof window.__tsOnNativeImeHidden === 'function') window.__tsOnNativeImeHidden(); } catch (e) {} })()",
+                            null
+                        ));
+                    }
+                }
+                lastImeVisible = imeVisible;
+                return ViewCompat.onApplyWindowInsets(v, insets);
+            });
         }
 
         if (getBridge() != null && getBridge().getWebView() != null) {
@@ -100,6 +122,12 @@ public class MainActivity extends BridgeActivity {
             webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
             webView.setVerticalScrollBarEnabled(false);
             webView.setHorizontalScrollBarEnabled(false);
+            android.webkit.WebSettings ws = webView.getSettings();
+            if (ws != null) {
+                ws.setSupportZoom(false);
+                ws.setBuiltInZoomControls(false);
+                ws.setDisplayZoomControls(false);
+            }
             webView.addJavascriptInterface(new SelectionMenuBridge(), "__tsSelectionBridge");
         }
 
@@ -107,6 +135,26 @@ public class MainActivity extends BridgeActivity {
         ApkUpdateManager.cleanupCompletedIfIdle(this);
         TearSheetNativePlugin.captureIncomingShareIntent(this, getIntent());
         captureAlarmNotificationIntent(getIntent());
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_NAVIGATE_PREVIOUS && event != null && !event.isCanceled()) {
+            getOnBackPressedDispatcher().onBackPressed();
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if (event != null
+            && event.getActionMasked() == MotionEvent.ACTION_BUTTON_PRESS
+            && event.getActionButton() == MotionEvent.BUTTON_BACK) {
+            getOnBackPressedDispatcher().onBackPressed();
+            return true;
+        }
+        return super.onGenericMotionEvent(event);
     }
 
     @Override
