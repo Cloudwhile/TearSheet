@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"tearsheet/server/internal/ai"
 	"tearsheet/server/internal/api"
 	"tearsheet/server/internal/reaper"
 	"tearsheet/server/internal/store"
@@ -31,35 +30,39 @@ func main() {
 	uploadsDir := filepath.Join(dataDir, "uploads")
 	_ = os.MkdirAll(uploadsDir, 0o755)
 
+	var (
+		relayStore  store.Store
+		storageMode string
+	)
+
 	dbURL := strings.TrimSpace(os.Getenv("DATABASE_URL"))
-	if dbURL == "" {
-		log.Fatalf("[boot] DATABASE_URL is required (configure it in environment or server/.env)")
+	if dbURL != "" {
+		pgStore, err := store.NewPostgresStore(ctx, dbURL)
+		if err != nil {
+			log.Fatalf("[boot] connect optional PostgreSQL failed: %v", err)
+		}
+		relayStore = pgStore
+		storageMode = "postgres"
+	} else {
+		relayStore = store.NewMemoryRelayStore()
+		storageMode = "memory"
 	}
+	defer relayStore.Close()
 
-	pgStore, err := store.NewPostgresStore(ctx, dbURL)
-	if err != nil {
-		log.Fatalf("[boot] connect PostgreSQL failed: %v", err)
-	}
-	defer pgStore.Close()
-
-	hub := ws.NewHub(pgStore)
-	rp := reaper.NewReaper(pgStore, hub, uploadsDir, 30*time.Second)
+	hub := ws.NewHub(relayStore)
+	rp := reaper.NewReaper(relayStore, hub, uploadsDir, 5*time.Second)
+	rp.BootstrapTimers(ctx)
 	rp.Start(ctx)
 
-	aiOrch := ai.NewOrchestrator(ai.Config{
-		BaseURL: os.Getenv("LLM_BASE_URL"),
-		APIKey:  os.Getenv("LLM_API_KEY"),
-		Model:   getenv("LLM_MODEL", "gpt-4o-mini"),
-	})
-
 	handler := api.NewRouter(api.ServerDeps{
-		Store:         pgStore,
+		Store:         relayStore,
 		Hub:           hub,
-		AI:            aiOrch,
+		Reaper:        rp,
 		UploadsDir:    uploadsDir,
 		StaticDir:     os.Getenv("STATIC_DIR"),
 		PublicBaseURL: os.Getenv("PUBLIC_BASE_URL"),
 		AllowedOrigin: getenv("CORS_ORIGIN", "*"),
+		StorageMode:   storageMode,
 	})
 
 	srv := &http.Server{
@@ -69,14 +72,14 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("[boot] TearSheet (落纸) server listening on %s (AI configured: %v)", addr, aiOrch.IsConfigured())
+		log.Printf("[boot] TearSheet (落纸) Relay listening on %s (storage: %s)", addr, storageMode)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("[boot] HTTP server error: %v", err)
+			log.Fatalf("[boot] HTTP relay error: %v", err)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Printf("[shutdown] stopping TearSheet server...")
+	log.Printf("[shutdown] stopping TearSheet Relay...")
 	shutCtx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutCtx)

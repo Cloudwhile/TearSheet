@@ -57,6 +57,134 @@ func hashToken(token string) []byte {
 	return sum[:]
 }
 
+func (s *PostgresStore) CreateRelaySession(ctx context.Context, in CreateRelaySessionInput) (RelaySession, error) {
+	if !in.ExpiresAt.After(time.Now()) {
+		return RelaySession{}, ErrSessionNotFound
+	}
+	uploadHash := hashToken(in.UploadToken)
+	ownerHash := hashToken(in.OwnerToken)
+
+	var sess RelaySession
+	sess.ShortID = in.ShortID
+	sess.AllowGuestAppend = in.AllowGuestAppend
+	sess.ExpiresAt = in.ExpiresAt
+
+	err := s.pool.QueryRow(ctx, `
+		INSERT INTO relay_sessions (short_id, upload_token_hash, owner_token_hash, allow_guest_append, expires_at)
+		VALUES ($1, $2, $3, $4, $5)
+		RETURNING created_at
+	`, in.ShortID, uploadHash, ownerHash, in.AllowGuestAppend, in.ExpiresAt).Scan(&sess.CreatedAt)
+	if err != nil {
+		return RelaySession{}, fmt.Errorf("insert relay_session: %w", err)
+	}
+	return sess, nil
+}
+
+func (s *PostgresStore) VerifyRelayUpload(ctx context.Context, shortID string, uploadToken string) (RelaySession, error) {
+	if uploadToken == "" {
+		return RelaySession{}, ErrForbiddenUpload
+	}
+	var (
+		storedUploadHash []byte
+		sess             RelaySession
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT upload_token_hash, allow_guest_append, expires_at, created_at
+		FROM relay_sessions
+		WHERE short_id = $1
+	`, shortID).Scan(
+		&storedUploadHash,
+		&sess.AllowGuestAppend,
+		&sess.ExpiresAt,
+		&sess.CreatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RelaySession{}, ErrSessionNotFound
+	}
+	if err != nil {
+		return RelaySession{}, err
+	}
+	if !sess.ExpiresAt.After(time.Now()) {
+		return RelaySession{}, ErrSessionNotFound
+	}
+	if subtle.ConstantTimeCompare(storedUploadHash, hashToken(uploadToken)) != 1 {
+		return RelaySession{}, ErrForbiddenUpload
+	}
+	sess.ShortID = shortID
+	return sess, nil
+}
+
+func (s *PostgresStore) CommitRelaySession(ctx context.Context, shortID string, uploadToken string, sheet model.TearSheet) (ShareRecord, error) {
+	if uploadToken == "" {
+		return ShareRecord{}, ErrForbiddenUpload
+	}
+	if err := model.ValidateAndSanitizeSharedSheet(&sheet); err != nil {
+		return ShareRecord{}, err
+	}
+	rawJSON, err := json.Marshal(sheet)
+	if err != nil {
+		return ShareRecord{}, err
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		storedUploadHash []byte
+		ownerHash        []byte
+		allowGuestAppend bool
+		expiresAt        time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT upload_token_hash, owner_token_hash, allow_guest_append, expires_at
+		FROM relay_sessions
+		WHERE short_id = $1
+		FOR UPDATE
+	`, shortID).Scan(&storedUploadHash, &ownerHash, &allowGuestAppend, &expiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ShareRecord{}, ErrSessionNotFound
+	}
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	if !expiresAt.After(time.Now()) {
+		_, _ = tx.Exec(ctx, `DELETE FROM relay_sessions WHERE short_id = $1`, shortID)
+		_ = tx.Commit(ctx)
+		return ShareRecord{}, ErrSessionNotFound
+	}
+	if subtle.ConstantTimeCompare(storedUploadHash, hashToken(uploadToken)) != 1 {
+		return ShareRecord{}, ErrForbiddenUpload
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM relay_sessions WHERE short_id = $1`, shortID); err != nil {
+		return ShareRecord{}, err
+	}
+
+	var rec ShareRecord
+	rec.ShortID = shortID
+	rec.Sheet = sheet
+	rec.AllowGuestAppend = allowGuestAppend
+	rec.ExpiresAt = expiresAt
+
+	err = tx.QueryRow(ctx, `
+		INSERT INTO shared_sheets (short_id, owner_token_hash, sheet_json, allow_guest_append, rev, expires_at)
+		VALUES ($1, $2, $3::jsonb, $4, 1, $5)
+		RETURNING rev, created_at, updated_at
+	`, shortID, ownerHash, string(rawJSON), allowGuestAppend, expiresAt).Scan(
+		&rec.Rev, &rec.CreatedAt, &rec.UpdatedAt,
+	)
+	if err != nil {
+		return ShareRecord{}, fmt.Errorf("commit shared_sheet: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ShareRecord{}, err
+	}
+	return rec, nil
+}
+
 func (s *PostgresStore) CreateShare(ctx context.Context, in CreateShareInput) (ShareRecord, error) {
 	if err := model.ValidateAndSanitizeSharedSheet(&in.Sheet); err != nil {
 		return ShareRecord{}, err
@@ -214,9 +342,28 @@ func (s *PostgresStore) RevokeShare(ctx context.Context, shortID string, ownerTo
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	givenHash := hashToken(ownerToken)
+
 	var storedHash []byte
 	err = tx.QueryRow(ctx, `
 		SELECT owner_token_hash FROM shared_sheets WHERE short_id = $1 FOR UPDATE
+	`, shortID).Scan(&storedHash)
+	if err == nil {
+		if subtle.ConstantTimeCompare(storedHash, givenHash) != 1 {
+			return ErrForbiddenOwner
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM shared_sheets WHERE short_id = $1`, shortID); err != nil {
+			return err
+		}
+		_, _ = tx.Exec(ctx, `DELETE FROM relay_sessions WHERE short_id = $1`, shortID)
+		return tx.Commit(ctx)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
+	err = tx.QueryRow(ctx, `
+		SELECT owner_token_hash FROM relay_sessions WHERE short_id = $1 FOR UPDATE
 	`, shortID).Scan(&storedHash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrShareNotFound
@@ -224,19 +371,53 @@ func (s *PostgresStore) RevokeShare(ctx context.Context, shortID string, ownerTo
 	if err != nil {
 		return err
 	}
-	givenHash := hashToken(ownerToken)
 	if subtle.ConstantTimeCompare(storedHash, givenHash) != 1 {
 		return ErrForbiddenOwner
 	}
-
-	if _, err := tx.Exec(ctx, `DELETE FROM shared_sheets WHERE short_id = $1`, shortID); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM relay_sessions WHERE short_id = $1`, shortID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
+func (s *PostgresStore) PurgeShare(ctx context.Context, shortID string) (bool, error) {
+	tag1, err1 := s.pool.Exec(ctx, `DELETE FROM shared_sheets WHERE short_id = $1`, shortID)
+	if err1 != nil {
+		return false, err1
+	}
+	tag2, err2 := s.pool.Exec(ctx, `DELETE FROM relay_sessions WHERE short_id = $1`, shortID)
+	if err2 != nil {
+		return false, err2
+	}
+	return tag1.RowsAffected()+tag2.RowsAffected() > 0, nil
+}
+
 func (s *PostgresStore) ReapExpired(ctx context.Context) ([]string, error) {
-	rows, err := s.pool.Query(ctx, `
+	seen := make(map[string]struct{})
+
+	rows1, err := s.pool.Query(ctx, `
+		DELETE FROM relay_sessions
+		WHERE expires_at <= NOW()
+		RETURNING short_id
+	`)
+	if err != nil {
+		return nil, err
+	}
+	for rows1.Next() {
+		var id string
+		if err := rows1.Scan(&id); err != nil {
+			rows1.Close()
+			return nil, err
+		}
+		seen[id] = struct{}{}
+	}
+	if err := rows1.Err(); err != nil {
+		rows1.Close()
+		return nil, err
+	}
+	rows1.Close()
+
+	rows2, err := s.pool.Query(ctx, `
 		DELETE FROM shared_sheets
 		WHERE revoked_at IS NOT NULL OR expires_at <= NOW()
 		RETURNING short_id
@@ -244,15 +425,57 @@ func (s *PostgresStore) ReapExpired(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer rows2.Close()
 
-	var deleted []string
-	for rows.Next() {
+	for rows2.Next() {
 		var id string
-		if err := rows.Scan(&id); err != nil {
+		if err := rows2.Scan(&id); err != nil {
 			return nil, err
 		}
+		seen[id] = struct{}{}
+	}
+	if err := rows2.Err(); err != nil {
+		return nil, err
+	}
+
+	deleted := make([]string, 0, len(seen))
+	for id := range seen {
 		deleted = append(deleted, id)
 	}
-	return deleted, rows.Err()
+	return deleted, nil
+}
+
+func (s *PostgresStore) ListActiveDeadlines(ctx context.Context) (map[string]time.Time, error) {
+	out := make(map[string]time.Time)
+
+	rows1, err := s.pool.Query(ctx, `
+		SELECT short_id, expires_at FROM relay_sessions WHERE expires_at > NOW()
+	`)
+	if err != nil {
+		return nil, err
+	}
+	for rows1.Next() {
+		var id string
+		var exp time.Time
+		if err := rows1.Scan(&id, &exp); err == nil {
+			out[id] = exp
+		}
+	}
+	rows1.Close()
+
+	rows2, err := s.pool.Query(ctx, `
+		SELECT short_id, expires_at FROM shared_sheets WHERE revoked_at IS NULL AND expires_at > NOW()
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows2.Close()
+	for rows2.Next() {
+		var id string
+		var exp time.Time
+		if err := rows2.Scan(&id, &exp); err == nil {
+			out[id] = exp
+		}
+	}
+	return out, rows2.Err()
 }

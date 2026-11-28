@@ -157,6 +157,10 @@ func (h *Hub) BroadcastPatch(rec store.ShareRecord, op model.ShareOp) {
 }
 
 func (h *Hub) NotifyRevoked(shortID string) {
+	h.NotifyRevokedWithMessage(shortID, "这张落纸已被机主销毁或已到达截止时间")
+}
+
+func (h *Hub) NotifyRevokedWithMessage(shortID string, message string) {
 	h.mu.Lock()
 	rm, ok := h.rooms[shortID]
 	if ok {
@@ -167,10 +171,14 @@ func (h *Hub) NotifyRevoked(shortID string) {
 		return
 	}
 
+	if strings.TrimSpace(message) == "" {
+		message = "这张落纸已被机主销毁或已到达截止时间"
+	}
+
 	evBytes, _ := json.Marshal(OutboundEvent{
 		Type:    "sheet_revoked",
 		ShortID: shortID,
-		Message: "这张落纸已被撕毁或到期失效",
+		Message: message,
 	})
 
 	rm.mu.Lock()

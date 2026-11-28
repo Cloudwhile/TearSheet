@@ -16,7 +16,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"tearsheet/server/internal/ai"
 	"tearsheet/server/internal/middleware"
 	"tearsheet/server/internal/model"
 	"tearsheet/server/internal/reaper"
@@ -26,72 +25,264 @@ import (
 
 var safeIDRegex = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,40}$`)
 
+const (
+	minRelayTTL        = 5 * time.Second
+	maxRelayTTL        = 30 * 24 * time.Hour
+	maxAssetBytes      = 4 << 20 // 4 MiB per sanitized WebP image
+	maxAssetsPerRelay  = 16
+)
+
 type ServerDeps struct {
 	Store         store.Store
 	Hub           *ws.Hub
-	AI            *ai.Orchestrator
+	Reaper        *reaper.Reaper
 	UploadsDir    string
 	StaticDir     string
 	PublicBaseURL string
 	AllowedOrigin string
+	StorageMode   string
+}
+
+type createRelaySessionRequest struct {
+	ExpiresAt        int64 `json:"expiresAt,omitempty"`
+	TTLSeconds       int   `json:"ttlSeconds,omitempty"`
+	TTLHours         int   `json:"ttlHours,omitempty"`
+	AllowGuestAppend bool  `json:"allowGuestAppend"`
+}
+
+type commitRelaySheetRequest struct {
+	Sheet model.TearSheet `json:"sheet"`
 }
 
 type createShareRequest struct {
 	Sheet            model.TearSheet `json:"sheet"`
-	TTLHours         int             `json:"ttlHours"`
+	ExpiresAt        int64           `json:"expiresAt,omitempty"`
+	TTLSeconds       int             `json:"ttlSeconds,omitempty"`
+	TTLHours         int             `json:"ttlHours,omitempty"`
 	AllowGuestAppend bool            `json:"allowGuestAppend"`
+}
+
+func resolveRelayDeadline(expiresAtMs int64, ttlSeconds int, ttlHours int) (time.Time, error) {
+	now := time.Now()
+	if expiresAtMs > 0 {
+		target := time.UnixMilli(expiresAtMs)
+		rem := target.Sub(now)
+		if rem < 2*time.Second {
+			return time.Time{}, errors.New("截止时间必须晚于当前时间")
+		}
+		if rem > maxRelayTTL {
+			target = now.Add(maxRelayTTL)
+		}
+		return target, nil
+	}
+
+	if ttlSeconds > 0 {
+		dur := time.Duration(ttlSeconds) * time.Second
+		if dur < minRelayTTL {
+			dur = minRelayTTL
+		}
+		if dur > maxRelayTTL {
+			dur = maxRelayTTL
+		}
+		return now.Add(dur), nil
+	}
+
+	if ttlHours > 0 {
+		dur := time.Duration(ttlHours) * time.Hour
+		if dur > maxRelayTTL {
+			dur = maxRelayTTL
+		}
+		return now.Add(dur), nil
+	}
+
+	return now.Add(24 * time.Hour), nil
+}
+
+func resolvePublicBase(publicBaseURL string, r *http.Request) string {
+	base := strings.TrimRight(publicBaseURL, "/")
+	if base != "" {
+		return base
+	}
+	scheme := "http"
+	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+		scheme = "https"
+	}
+	return fmt.Sprintf("%s://%s", scheme, r.Host)
 }
 
 func NewRouter(deps ServerDeps) http.Handler {
 	r := chi.NewRouter()
 	r.Use(middleware.SecurityAndPrivacyHeaders(deps.AllowedOrigin))
 
+	mode := deps.StorageMode
+	if mode == "" {
+		mode = "memory"
+	}
+
 	r.Get("/api/v1/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"status":       "ok",
-			"service":      "tearsheet-server",
-			"aiConfigured": deps.AI != nil && deps.AI.IsConfigured(),
+			"status":      "ok",
+			"service":     "tearsheet-relay",
+			"storageMode": mode,
 		})
 	})
 
-	// Zero-log, zero-SSRF AI structuring endpoint
-	r.Post("/api/v1/ai/structure", func(w http.ResponseWriter, r *http.Request) {
-		if deps.AI == nil || !deps.AI.IsConfigured() {
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"code":     "AI_UNCONFIGURED",
-				"fallback": "local_parser",
-				"error":    "server default AI key is not set; use local parser or client-direct model",
-			})
-			return
+	// Step 1 of Relay flow: Client requests an ephemeral Relay session with its time-limit / deadline requirement.
+	r.Post("/api/v1/relay/sessions", func(w http.ResponseWriter, r *http.Request) {
+		var req createRelaySessionRequest
+		if r.Body != nil {
+			dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
+			if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid relay session request"})
+				return
+			}
 		}
 
-		dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
-		dec.DisallowUnknownFields() // Hard-blocks any SSRF field injection such as baseUrl / apiKey
-		var req ai.StructureRequest
-		if err := dec.Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]any{
-				"code":  "INVALID_AI_REQUEST",
-				"error": "invalid request payload (custom URL/key fields are forbidden on server proxy)",
-			})
-			return
-		}
-
-		sheet, err := deps.AI.Structure(r.Context(), req)
+		expiresAt, err := resolveRelayDeadline(req.ExpiresAt, req.TTLSeconds, req.TTLHours)
 		if err != nil {
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"code":     "AI_UPSTREAM_ERROR",
-				"fallback": "local_parser",
-				"error":    err.Error(),
-			})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"sheet": sheet,
+
+		shortID := model.RandomHex(5)
+		uploadToken := "upl_" + model.RandomHex(16)
+		ownerToken := "own_" + model.RandomHex(16)
+
+		sess, err := deps.Store.CreateRelaySession(r.Context(), store.CreateRelaySessionInput{
+			ShortID:          shortID,
+			UploadToken:      uploadToken,
+			OwnerToken:       ownerToken,
+			AllowGuestAppend: req.AllowGuestAppend,
+			ExpiresAt:        expiresAt,
+		})
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+
+		if deps.Reaper != nil {
+			deps.Reaper.ScheduleDestruction(shortID, sess.ExpiresAt)
+		}
+
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"shortId":          sess.ShortID,
+			"uploadToken":      uploadToken,
+			"ownerToken":       ownerToken,
+			"allowGuestAppend": sess.AllowGuestAppend,
+			"expiresAt":        sess.ExpiresAt.UnixMilli(),
+			"uploadAssetUrl":   fmt.Sprintf("/api/v1/relay/sessions/%s/assets", sess.ShortID),
+			"commitSheetUrl":   fmt.Sprintf("/api/v1/relay/sessions/%s/sheet", sess.ShortID),
 		})
 	})
 
-	// Tear & Share creation
-	r.Post("/api/v1/shares", func(w http.ResponseWriter, r *http.Request) {
+	// Step 2 of Relay flow: Client uploads sanitized WebP image(s) to the staged Relay session.
+	r.Post("/api/v1/relay/sessions/{shortId}/assets", func(w http.ResponseWriter, r *http.Request) {
+		shortID := chi.URLParam(r, "shortId")
+		if !safeIDRegex.MatchString(shortID) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay session not found"})
+			return
+		}
+		uploadToken := strings.TrimSpace(r.Header.Get("X-Upload-Token"))
+		if _, err := deps.Store.VerifyRelayUpload(r.Context(), shortID, uploadToken); err != nil {
+			status := http.StatusNotFound
+			if errors.Is(err, store.ErrForbiddenUpload) {
+				status = http.StatusForbidden
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		rawBytes, err := readWebPUploadPayload(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+
+		dir := filepath.Join(deps.UploadsDir, shortID)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create relay asset dir"})
+			return
+		}
+		existing, _ := os.ReadDir(dir)
+		if len(existing) >= maxAssetsPerRelay {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "relay image limit exceeded (max 16 images)"})
+			return
+		}
+
+		assetName := fmt.Sprintf("img_%d_%s.webp", len(existing)+1, model.RandomHex(5))
+		if err := os.WriteFile(filepath.Join(dir, assetName), rawBytes, 0o600); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to stage relay image"})
+			return
+		}
+
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"assetId":   assetName,
+			"remoteUrl": fmt.Sprintf("/uploads/%s/%s", shortID, assetName),
+			"bytes":     len(rawBytes),
+		})
+	})
+
+	// Step 3 of Relay flow: Client uploads scrubbed text & block structure to activate the Relay session.
+	r.Put("/api/v1/relay/sessions/{shortId}/sheet", func(w http.ResponseWriter, r *http.Request) {
+		shortID := chi.URLParam(r, "shortId")
+		if !safeIDRegex.MatchString(shortID) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay session not found"})
+			return
+		}
+		uploadToken := strings.TrimSpace(r.Header.Get("X-Upload-Token"))
+		if _, err := deps.Store.VerifyRelayUpload(r.Context(), shortID, uploadToken); err != nil {
+			status := http.StatusNotFound
+			if errors.Is(err, store.ErrForbiddenUpload) {
+				status = http.StatusForbidden
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		var req commitRelaySheetRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sheet JSON"})
+			return
+		}
+
+		if err := extractBurnedWebPAssets(deps.UploadsDir, shortID, &req.Sheet); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := validateRelayImageURLs(deps.UploadsDir, shortID, &req.Sheet); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+
+		rec, err := deps.Store.CommitRelaySession(r.Context(), shortID, uploadToken, req.Sheet)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, model.ErrConfidentialSheetForbidden) || errors.Is(err, store.ErrForbiddenUpload) {
+				status = http.StatusForbidden
+			} else if errors.Is(err, store.ErrSessionNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		if deps.Reaper != nil {
+			deps.Reaper.ScheduleDestruction(shortID, rec.ExpiresAt)
+		}
+
+		base := resolvePublicBase(deps.PublicBaseURL, r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"shortId":          rec.ShortID,
+			"shareUrl":         fmt.Sprintf("%s/s/%s", base, rec.ShortID),
+			"rev":              rec.Rev,
+			"allowGuestAppend": rec.AllowGuestAppend,
+			"expiresAt":        rec.ExpiresAt.UnixMilli(),
+			"sheet":            rec.Sheet,
+		})
+	})
+
+	// One-shot Relay creation endpoint (backward-compatible & supports exact expiresAt / ttlSeconds / ttlHours)
+	createOneShotHandler := func(w http.ResponseWriter, r *http.Request) {
 		dec := json.NewDecoder(io.LimitReader(r.Body, 8<<20))
 		var req createShareRequest
 		if err := dec.Decode(&req); err != nil {
@@ -99,25 +290,26 @@ func NewRouter(deps ServerDeps) http.Handler {
 			return
 		}
 
-		ttlHours := req.TTLHours
-		if ttlHours <= 0 {
-			ttlHours = 24
-		}
-		if ttlHours > 24*30 {
-			ttlHours = 24 * 30
+		expiresAt, err := resolveRelayDeadline(req.ExpiresAt, req.TTLSeconds, req.TTLHours)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
 		}
 
-		shortID := model.RandomHex(5) // 10-char capability shortId
+		shortID := model.RandomHex(5)
 		ownerToken := "own_" + model.RandomHex(16)
 
-		// Extract and persist any pixel-burned WebP images from DataURLs onto controlled local disk
 		if err := extractBurnedWebPAssets(deps.UploadsDir, shortID, &req.Sheet); err != nil {
 			reaper.PurgeUploadDir(deps.UploadsDir, shortID)
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		if err := validateRelayImageURLs(deps.UploadsDir, shortID, &req.Sheet); err != nil {
+			reaper.PurgeUploadDir(deps.UploadsDir, shortID)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
 
-		expiresAt := time.Now().Add(time.Duration(ttlHours) * time.Hour)
 		rec, err := deps.Store.CreateShare(r.Context(), store.CreateShareInput{
 			ShortID:          shortID,
 			OwnerToken:       ownerToken,
@@ -135,15 +327,11 @@ func NewRouter(deps ServerDeps) http.Handler {
 			return
 		}
 
-		base := strings.TrimRight(deps.PublicBaseURL, "/")
-		if base == "" {
-			scheme := "http"
-			if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
-				scheme = "https"
-			}
-			base = fmt.Sprintf("%s://%s", scheme, r.Host)
+		if deps.Reaper != nil {
+			deps.Reaper.ScheduleDestruction(shortID, rec.ExpiresAt)
 		}
 
+		base := resolvePublicBase(deps.PublicBaseURL, r)
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"shortId":          rec.ShortID,
 			"shareUrl":         fmt.Sprintf("%s/s/%s", base, rec.ShortID),
@@ -153,20 +341,23 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"expiresAt":        rec.ExpiresAt.UnixMilli(),
 			"sheet":            rec.Sheet,
 		})
-	})
+	}
+	r.Post("/api/v1/shares", createOneShotHandler)
+	r.Post("/api/v1/relay", createOneShotHandler)
 
-	// Fetch shared sheet snapshot
-	r.Get("/api/v1/shares/{shortId}", func(w http.ResponseWriter, r *http.Request) {
+	// Fetch active relayed sheet snapshot
+	getShareHandler := func(w http.ResponseWriter, r *http.Request) {
 		shortID := chi.URLParam(r, "shortId")
 		if !safeIDRegex.MatchString(shortID) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "share not found"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
 			return
 		}
 		rec, err := deps.Store.GetShare(r.Context(), shortID)
 		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "这张落纸已过期或被机主撕毁"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "这张落纸已到达截止时间自动销毁，或已被机主撕毁"})
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store, max-age=0")
 		writeJSON(w, http.StatusOK, map[string]any{
 			"shortId":          rec.ShortID,
 			"rev":              rec.Rev,
@@ -174,13 +365,15 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"expiresAt":        rec.ExpiresAt.UnixMilli(),
 			"sheet":            rec.Sheet,
 		})
-	})
+	}
+	r.Get("/api/v1/shares/{shortId}", getShareHandler)
+	r.Get("/api/v1/relay/{shortId}", getShareHandler)
 
 	// Idempotent HTTP delta op endpoint (used by Android WorkManager & weak-network fallback)
-	r.Post("/api/v1/shares/{shortId}/ops", func(w http.ResponseWriter, r *http.Request) {
+	postOpHandler := func(w http.ResponseWriter, r *http.Request) {
 		shortID := chi.URLParam(r, "shortId")
 		if !safeIDRegex.MatchString(shortID) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "share not found"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
 			return
 		}
 		var op model.ShareOp
@@ -191,7 +384,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 		res, err := deps.Store.ApplyShareOp(r.Context(), shortID, op)
 		if err != nil {
 			if errors.Is(err, store.ErrShareNotFound) {
-				writeJSON(w, http.StatusNotFound, map[string]string{"error": "share expired or revoked"})
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet expired or destroyed"})
 				return
 			}
 			if errors.Is(err, model.ErrGuestAppendDisabled) {
@@ -210,13 +403,15 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"duplicate": res.Duplicate,
 			"sheet":     res.Record.Sheet,
 		})
-	})
+	}
+	r.Post("/api/v1/shares/{shortId}/ops", postOpHandler)
+	r.Post("/api/v1/relay/{shortId}/ops", postOpHandler)
 
 	// Owner immediate revoke & physical destruction
-	r.Delete("/api/v1/shares/{shortId}", func(w http.ResponseWriter, r *http.Request) {
+	deleteShareHandler := func(w http.ResponseWriter, r *http.Request) {
 		shortID := chi.URLParam(r, "shortId")
 		if !safeIDRegex.MatchString(shortID) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "share not found"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
 			return
 		}
 		token := strings.TrimSpace(r.Header.Get("X-Owner-Token"))
@@ -226,30 +421,38 @@ func NewRouter(deps ServerDeps) http.Handler {
 		err := deps.Store.RevokeShare(r.Context(), shortID, token)
 		if err != nil {
 			if errors.Is(err, store.ErrForbiddenOwner) {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "无权作废：缺少有效机主凭证"})
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "无权销毁：缺少有效机主凭证"})
 				return
 			}
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "share not found"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
 			return
+		}
+		if deps.Reaper != nil {
+			deps.Reaper.CancelDestruction(shortID)
 		}
 		reaper.PurgeUploadDir(deps.UploadsDir, shortID)
 		if deps.Hub != nil {
-			deps.Hub.NotifyRevoked(shortID)
+			deps.Hub.NotifyRevokedWithMessage(shortID, "机主已提前销毁该中继活页及全部关联图片")
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "shortId": shortID})
-	})
+	}
+	r.Delete("/api/v1/shares/{shortId}", deleteShareHandler)
+	r.Delete("/api/v1/relay/{shortId}", deleteShareHandler)
+	r.Delete("/api/v1/relay/sessions/{shortId}", deleteShareHandler)
 
 	// Realtime collaboration WebSocket endpoint
-	r.Get("/api/v1/shares/{shortId}/ws", func(w http.ResponseWriter, r *http.Request) {
+	wsHandler := func(w http.ResponseWriter, r *http.Request) {
 		shortID := chi.URLParam(r, "shortId")
 		if !safeIDRegex.MatchString(shortID) || deps.Hub == nil {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
 		deps.Hub.ServeWS(w, r, shortID)
-	})
+	}
+	r.Get("/api/v1/shares/{shortId}/ws", wsHandler)
+	r.Get("/api/v1/relay/{shortId}/ws", wsHandler)
 
-	// Serve controlled WebP illustrations (only while parent share is active!)
+	// Serve relayed WebP images strictly while parent Relay sheet has not reached its deadline (`no-store`)
 	r.Get("/uploads/{shortId}/{fileName}", func(w http.ResponseWriter, r *http.Request) {
 		shortID := chi.URLParam(r, "shortId")
 		fileName := chi.URLParam(r, "fileName")
@@ -268,7 +471,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "image/webp")
-		w.Header().Set("Cache-Control", "private, max-age=3600")
+		w.Header().Set("Cache-Control", "no-store, max-age=0")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	})
@@ -302,6 +505,47 @@ func NewRouter(deps ServerDeps) http.Handler {
 	return r
 }
 
+func verifyWebPMagic(decoded []byte) error {
+	if len(decoded) < 12 || len(decoded) > maxAssetBytes {
+		return errors.New("WebP image size out of bounds (max 4MB)")
+	}
+	if !bytes.Equal(decoded[0:4], []byte("RIFF")) || !bytes.Equal(decoded[8:12], []byte("WEBP")) {
+		return errors.New("file header is not valid WebP")
+	}
+	return nil
+}
+
+func readWebPUploadPayload(r *http.Request) ([]byte, error) {
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(maxAssetBytes + (512 << 10)); err != nil {
+			return nil, errors.New("invalid multipart upload")
+		}
+		f, _, err := r.FormFile("file")
+		if err != nil {
+			return nil, errors.New("missing 'file' part in multipart upload")
+		}
+		defer f.Close()
+		raw, err := io.ReadAll(io.LimitReader(f, maxAssetBytes+1))
+		if err != nil {
+			return nil, errors.New("failed to read uploaded image")
+		}
+		if err := verifyWebPMagic(raw); err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxAssetBytes+1))
+	if err != nil {
+		return nil, errors.New("failed to read image body")
+	}
+	if err := verifyWebPMagic(raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
 func extractBurnedWebPAssets(uploadsDir, shortID string, sheet *model.TearSheet) error {
 	for i := range sheet.Blocks {
 		b := &sheet.Blocks[i]
@@ -313,32 +557,54 @@ func extractBurnedWebPAssets(uploadsDir, shortID string, sheet *model.TearSheet)
 		}
 		const prefix = "data:image/webp;base64,"
 		if !strings.HasPrefix(b.Image.LocalDataUrl, prefix) {
-			return errors.New("shared polaroid image must be EXIF-stripped burned WebP")
+			return errors.New("relayed polaroid image must be EXIF-stripped WebP")
 		}
 		rawB64 := strings.TrimPrefix(b.Image.LocalDataUrl, prefix)
 		decoded, err := base64.StdEncoding.DecodeString(rawB64)
 		if err != nil {
 			return errors.New("invalid base64 WebP payload")
 		}
-		if len(decoded) < 12 || len(decoded) > (2<<20) {
-			return errors.New("WebP image size out of bounds (max 2MB)")
-		}
-		// Verify RIFF....WEBP magic header to block polyglot XSS uploads
-		if !bytes.Equal(decoded[0:4], []byte("RIFF")) || !bytes.Equal(decoded[8:12], []byte("WEBP")) {
-			return errors.New("file header is not valid WebP")
+		if err := verifyWebPMagic(decoded); err != nil {
+			return err
 		}
 
 		dir := filepath.Join(uploadsDir, shortID)
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
-		assetName := fmt.Sprintf("img_%d_%s.webp", i+1, model.RandomHex(4))
-		if err := os.WriteFile(filepath.Join(dir, assetName), decoded, 0o644); err != nil {
+		assetName := fmt.Sprintf("img_%d_%s.webp", i+1, model.RandomHex(5))
+		if err := os.WriteFile(filepath.Join(dir, assetName), decoded, 0o600); err != nil {
 			return err
 		}
 		b.Image.RemoteUrl = fmt.Sprintf("/uploads/%s/%s", shortID, assetName)
 		b.Image.LocalDataUrl = ""
 		b.Image.Masks = nil
+	}
+	return nil
+}
+
+func validateRelayImageURLs(uploadsDir, shortID string, sheet *model.TearSheet) error {
+	expectedPrefix := fmt.Sprintf("/uploads/%s/", shortID)
+	for i := range sheet.Blocks {
+		b := &sheet.Blocks[i]
+		if b.Image == nil {
+			continue
+		}
+		b.Image.LocalDataUrl = ""
+		b.Image.Masks = nil
+		if b.Image.RemoteUrl == "" {
+			continue
+		}
+		if !strings.HasPrefix(b.Image.RemoteUrl, expectedPrefix) {
+			return errors.New("image remoteUrl must belong to current relay session")
+		}
+		fileName := strings.TrimPrefix(b.Image.RemoteUrl, expectedPrefix)
+		if filepath.Base(fileName) != fileName || !strings.HasSuffix(fileName, ".webp") {
+			return errors.New("invalid relay image filename")
+		}
+		if _, err := os.Stat(filepath.Join(uploadsDir, shortID, fileName)); err != nil {
+			return errors.New("referenced relay image was not uploaded")
+		}
 	}
 	return nil
 }

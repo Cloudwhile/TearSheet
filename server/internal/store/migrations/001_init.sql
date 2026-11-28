@@ -1,3 +1,15 @@
+CREATE TABLE IF NOT EXISTS relay_sessions (
+    short_id           TEXT PRIMARY KEY,
+    upload_token_hash  BYTEA NOT NULL,
+    owner_token_hash   BYTEA NOT NULL,
+    allow_guest_append BOOLEAN NOT NULL DEFAULT FALSE,
+    expires_at         TIMESTAMPTZ NOT NULL,
+    created_at         TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_relay_sessions_exp
+    ON relay_sessions (expires_at);
+
 CREATE TABLE IF NOT EXISTS shared_sheets (
     short_id           TEXT PRIMARY KEY,
     owner_token_hash   BYTEA NOT NULL,
