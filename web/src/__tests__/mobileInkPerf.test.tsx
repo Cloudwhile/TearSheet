@@ -16,6 +16,9 @@ import { StudioPage } from '@/pages/StudioPage';
 import { WebSharePortalPage } from '@/pages/WebSharePortalPage';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { SettingsWorkspace } from '@/components/settings/SettingsWorkspace';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { RubberStamp } from '@/components/ink/PaperPrimitives';
+import { StampImagePreviewDialog } from '@/components/sheet/StampImagePreviewDialog';
 import type { TearSheet } from '@/types/sheet';
 
 describe('Android & Mobile Ink Pipeline Performance & Production Release Standards', () => {
@@ -165,7 +168,8 @@ describe('Android & Mobile Ink Pipeline Performance & Production Release Standar
       </InkProvider>,
     );
     expect(clippedHtml).toContain('data-kind="binder-clip"');
-    expect(clippedHtml).toContain('下拉撕下');
+    expect(clippedHtml).toContain('data-tear-perforation="true"');
+    expect(clippedHtml).toContain('横滑或下拉撕开');
 
     const tornHtml = renderToStaticMarkup(
       <InkProvider tier="lo" grain={false} defs={false} textures={false}>
@@ -177,7 +181,29 @@ describe('Android & Mobile Ink Pipeline Performance & Production Release Standar
       </InkProvider>,
     );
     expect(tornHtml).not.toContain('data-kind="binder-clip"');
-    expect(tornHtml).not.toContain('下拉撕下');
+    expect(tornHtml).not.toContain('横滑或下拉撕开');
+
+    // Empty or legacy-placeholder sticky callout renders as clickable placeholder button, never entity span text
+    const memoCalloutSheet: TearSheet = {
+      ...baseSheet,
+      sheetKind: 'memo',
+      blocks: [
+        { id: 'cal_empty', type: 'callout', calloutTone: 'yellow', spans: [] },
+        {
+          id: 'cal_legacy',
+          type: 'callout',
+          calloutTone: 'yellow',
+          spans: [{ kind: 'text', text: '写下重点备注…' }],
+        },
+      ],
+    };
+    const calloutHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <SheetCanvas sheet={memoCalloutSheet} mode="owner" onUpdateSheet={() => {}} />
+      </InkProvider>,
+    );
+    expect(calloutHtml).toContain('aria-label="点击填写便签内容"');
+    expect(calloutHtml).not.toContain('data-char-start');
 
     // SettingsWorkspace exposes username/persona configuration entry
     const settingsHubHtml = renderToStaticMarkup(
@@ -203,6 +229,100 @@ describe('Android & Mobile Ink Pipeline Performance & Production Release Standar
     );
     expect(settingsHubHtml).toContain('个人署名与墨水');
     expect(settingsHubHtml).toContain('松针·白鹭');
+
+    setDefaultInkGrain(true);
+  });
+
+  it('centers NativeSelect paper-stock labels, enables clickable stamp image preview, and renders custom background controls', () => {
+    const selectHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <NativeSelect size="sm" value="lined" onChange={() => {}} aria-label="纸张样式">
+          <NativeSelectOption value="lined">横线活页</NativeSelectOption>
+          <NativeSelectOption value="grid">方格手账</NativeSelectOption>
+        </NativeSelect>
+      </InkProvider>,
+    );
+    expect(selectHtml).toContain('inline-flex');
+    expect(selectHtml).toContain('items-center');
+    expect(selectHtml).toContain('justify-center');
+    expect(selectHtml).toContain('text-center');
+    expect(selectHtml).toContain('[text-align-last:center]');
+    expect(selectHtml).toContain('[font-size-adjust:none]');
+    expect(selectHtml).toContain('横线活页');
+
+    const sampleDataUrl =
+      'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+    const stampMark = {
+      id: 'st_img_1',
+      label: '已阅猫猫',
+      tone: 'green' as const,
+      by: '青苔·山雀',
+      byClientId: 'c1',
+      inkColor: '#2d6a4f',
+      imageDataUrl: sampleDataUrl,
+      seedOffset: 3,
+      at: 1730000000000,
+    };
+
+    const stampHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <RubberStamp
+          label={stampMark.label}
+          subLabel={stampMark.by}
+          customColor={stampMark.inkColor}
+          imageDataUrl={stampMark.imageDataUrl}
+          seed={42}
+          onInspectImage={() => {}}
+        />
+      </InkProvider>,
+    );
+    expect(stampHtml).toContain('点击查看印章内大图');
+    expect(stampHtml).toContain('#2d6a4f');
+    expect(stampHtml).toContain(sampleDataUrl);
+
+    const previewDialogHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <StampImagePreviewDialog stamp={stampMark} onClose={() => {}} canRemove onRemove={() => {}} />
+      </InkProvider>,
+    );
+    expect(previewDialogHtml).toContain('<dialog');
+
+    const customBgSheet: TearSheet = {
+      id: 's_bg_test',
+      seed: 202612,
+      title: '自定义背景便签',
+      stock: 'lined',
+      customBgColor: '#eef5ec',
+      customBgImage: sampleDataUrl,
+      customBgVeil: 0.65,
+      headerStamp: { label: '已核对', tone: 'green' },
+      blocks: [
+        {
+          id: 'b_st_1',
+          type: 'todo',
+          checked: false,
+          spans: [{ kind: 'text', text: '测试印章点击大图' }],
+          stamps: [stampMark],
+        },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const sheetWithBgHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <SheetCanvas sheet={customBgSheet} mode="owner" onUpdateSheet={() => {}} />
+      </InkProvider>,
+    );
+    expect(sheetWithBgHtml).toContain('纸面背景');
+    expect(sheetWithBgHtml).toContain('#eef5ec');
+    expect(sheetWithBgHtml).toContain('data-sheet-custom-bg-img="true"');
+
+    const webPortalHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <WebSharePortalPage onOpenCollabShortId={() => {}} />
+      </InkProvider>,
+    );
+    expect(webPortalHtml).toContain('桌面背景');
 
     setDefaultInkGrain(true);
   });

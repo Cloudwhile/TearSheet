@@ -43,6 +43,8 @@ import {
   cleanupAndroidUpdateApks,
   ensureAndroidNotificationPermission,
   installPendingAndroidUpdateApk,
+  openAndroidWidgetPermissionSettings,
+  pickNativeImageForApp,
   pullAndroidWidgetDeltas,
   pushSheetToAndroidWidget,
   runOfflineChineseOCR,
@@ -54,7 +56,12 @@ import {
   parseRelayShareLink,
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
+import {
+  dispatchHardwareBack,
+  registerBackHandler,
+} from '@/lib/native/backNavigation';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
+import { NativeModalDialog } from '@/components/ui/NativeModalDialog';
 import {
   MobileBinderWorkspace,
   type MobileTabView,
@@ -191,6 +198,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   const [shareOpen, setShareOpen] = useState(false);
   const [confirmDeleteSheetOpen, setConfirmDeleteSheetOpen] = useState(false);
   const [confirmClearComposer, setConfirmClearComposer] = useState(false);
+  const [hyperOsWidgetGuideOpen, setHyperOsWidgetGuideOpen] = useState(false);
   const [tearingAnim, setTearingAnim] = useState(false);
   const [tearResetKey, setTearResetKey] = useState(0);
   const [lastAudit, setLastAudit] = useState<PrivacyAuditSnapshot | null>(null);
@@ -244,6 +252,172 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   const lastWidgetFingerprintRef = useRef<string>('');
 
   const activeSheet = sheets.find((s) => s.id === activeId) ?? sheets[0];
+
+  // Hierarchical navigation history stack for Android hardware/gesture back & browser back
+  const navStackRef = useRef<
+    Array<{
+      mobileView: MobileTabView;
+      desktopStage: DesktopStageView;
+      settingsSubPage: SettingsSubPage;
+    }>
+  >([]);
+  const prevNavStateRef = useRef<{
+    mobileView: MobileTabView;
+    desktopStage: DesktopStageView;
+    settingsSubPage: SettingsSubPage;
+  }>({
+    mobileView,
+    desktopStage,
+    settingsSubPage,
+  });
+  const isPoppingNavRef = useRef(false);
+  const historyDepthRef = useRef(0);
+  const handlingPopStateRef = useRef(false);
+
+  useEffect(() => {
+    const prev = prevNavStateRef.current;
+    const unchanged =
+      prev.mobileView === mobileView &&
+      prev.desktopStage === desktopStage &&
+      prev.settingsSubPage === settingsSubPage;
+    if (unchanged) return;
+
+    prevNavStateRef.current = { mobileView, desktopStage, settingsSubPage };
+
+    if (isPoppingNavRef.current) {
+      isPoppingNavRef.current = false;
+      return;
+    }
+
+    const jumpedToMobileRoot = !isDesktopViewport && mobileView === 'binder';
+    const jumpedToDesktopRoot =
+      isDesktopViewport && desktopStage === 'sheet' && settingsSubPage === 'hub';
+
+    if (jumpedToMobileRoot || jumpedToDesktopRoot) {
+      navStackRef.current = [];
+      return;
+    }
+
+    const stack = navStackRef.current;
+    const tail = stack[stack.length - 1];
+    if (
+      !tail ||
+      tail.mobileView !== prev.mobileView ||
+      tail.desktopStage !== prev.desktopStage ||
+      tail.settingsSubPage !== prev.settingsSubPage
+    ) {
+      stack.push(prev);
+      if (stack.length > 24) {
+        stack.shift();
+      }
+    }
+
+    if (typeof window !== 'undefined' && !handlingPopStateRef.current) {
+      const nextDepth = historyDepthRef.current + 1;
+      historyDepthRef.current = nextDepth;
+      try {
+        window.history.pushState({ tsStudioDepth: nextDepth }, '');
+      } catch {
+        // ignore in restricted environments
+      }
+    }
+  }, [desktopStage, isDesktopViewport, mobileView, settingsSubPage]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      if (window.history.state?.tsStudioDepth === undefined) {
+        window.history.replaceState({ ...window.history.state, tsStudioDepth: 0 }, '');
+      }
+    } catch {
+      // ignore
+    }
+
+    const onPopState = (ev: PopStateEvent) => {
+      const nextDepth =
+        typeof ev.state?.tsStudioDepth === 'number' ? ev.state.tsStudioDepth : 0;
+      if (nextDepth < historyDepthRef.current) {
+        historyDepthRef.current = nextDepth;
+        handlingPopStateRef.current = true;
+        try {
+          dispatchHardwareBack();
+        } finally {
+          handlingPopStateRef.current = false;
+        }
+      } else {
+        historyDepthRef.current = nextDepth;
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Priority 30: Close Smart Ingest Drawer (peeling PII preview / clear confirm first)
+  useEffect(() => {
+    if (!composerOpen) return;
+    return registerBackHandler(30, () => {
+      if (confirmClearComposer) {
+        setConfirmClearComposer(false);
+        return true;
+      }
+      if (pendingCandidates !== null) {
+        setPendingCandidates(null);
+        return true;
+      }
+      setComposerOpen(false);
+      return true;
+    });
+  }, [composerOpen, confirmClearComposer, pendingCandidates]);
+
+  // Priority 10: Pop Studio page / settings sub-page navigation stack before allowing app exit
+  useEffect(() => {
+    return registerBackHandler(10, () => {
+      const stack = navStackRef.current;
+      while (stack.length > 0) {
+        const target = stack.pop()!;
+        if (
+          target.mobileView !== mobileView ||
+          target.desktopStage !== desktopStage ||
+          target.settingsSubPage !== settingsSubPage
+        ) {
+          isPoppingNavRef.current = true;
+          setMobileView(target.mobileView);
+          setDesktopStage(target.desktopStage);
+          setSettingsSubPage(target.settingsSubPage);
+          return true;
+        }
+      }
+
+      if (!isDesktopViewport) {
+        if (mobileView === 'settings' && settingsSubPage !== 'hub') {
+          isPoppingNavRef.current = true;
+          setSettingsSubPage('hub');
+          return true;
+        }
+        if (mobileView !== 'binder') {
+          isPoppingNavRef.current = true;
+          setMobileView('binder');
+          setSettingsSubPage('hub');
+          return true;
+        }
+      } else {
+        if (desktopStage === 'settings' && settingsSubPage !== 'hub') {
+          isPoppingNavRef.current = true;
+          setSettingsSubPage('hub');
+          return true;
+        }
+        if (desktopStage !== 'sheet') {
+          isPoppingNavRef.current = true;
+          setDesktopStage('sheet');
+          setSettingsSubPage('hub');
+          return true;
+        }
+      }
+
+      return false;
+    });
+  }, [desktopStage, isDesktopViewport, mobileView, settingsSubPage]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -792,31 +966,57 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     void executeStructureWithCandidates(trimmed || '图片便签', []);
   };
 
+  const ingestSanitizedComposerImage = async (clean: {
+    dataUrl: string;
+    width: number;
+    height: number;
+  }) => {
+    setAttachedSanitizedImg(clean);
+    setComposerOpen(true);
+    const ocrText = await runOfflineChineseOCR(clean.dataUrl);
+    if (ocrText) {
+      setRawInput((prev) => (prev ? `${prev}\n${ocrText}` : ocrText));
+      setStatusBanner('已添加图片并自动识别出图中文字');
+    } else {
+      setStatusBanner('已添加图片（拍摄位置信息已自动清除）');
+    }
+  };
+
+  const openComposerImagePicker = async () => {
+    if (Capacitor.isNativePlatform()) {
+      const picked = await pickNativeImageForApp({ maxEdge: 1280, preserveAlpha: false });
+      if (picked?.cancelled) return;
+      if (picked?.picked && picked.dataUrl) {
+        try {
+          const clean = await sanitizeImageToWebP(picked.dataUrl);
+          await ingestSanitizedComposerImage(clean);
+        } catch (err) {
+          setStatusBanner(err instanceof Error ? err.message : '图片读取失败');
+        }
+        return;
+      }
+      if (picked?.error) {
+        setStatusBanner(picked.error);
+        return;
+      }
+    }
+    composerFileRef.current?.click();
+  };
+
   const handlePickComposerImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
       const clean = await sanitizeImageToWebP(file);
-      setAttachedSanitizedImg(clean);
-      setComposerOpen(true);
-      const ocrText = await runOfflineChineseOCR(clean.dataUrl);
-      if (ocrText) {
-        setRawInput((prev) => (prev ? `${prev}\n${ocrText}` : ocrText));
-        setStatusBanner('已添加图片并自动识别出图中文字');
-      } else {
-        setStatusBanner('已添加图片（拍摄位置信息已自动清除）');
-      }
+      await ingestSanitizedComposerImage(clean);
     } catch (err) {
       setStatusBanner(err instanceof Error ? err.message : '图片读取失败');
     }
   };
 
-  const handleInsertPolaroidToActive = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !activeSheet) return;
-    const clean = await sanitizeImageToWebP(file);
+  const appendSanitizedPolaroid = (clean: { dataUrl: string; width: number; height: number }) => {
+    if (!activeSheet) return;
     setSheets((prev) =>
       prev.map((s) =>
         s.id === activeSheet.id
@@ -843,6 +1043,40 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           : s,
       ),
     );
+  };
+
+  const openPolaroidImagePicker = async () => {
+    if (!activeSheet) return;
+    if (Capacitor.isNativePlatform()) {
+      const picked = await pickNativeImageForApp({ maxEdge: 1280, preserveAlpha: false });
+      if (picked?.cancelled) return;
+      if (picked?.picked && picked.dataUrl) {
+        try {
+          const clean = await sanitizeImageToWebP(picked.dataUrl);
+          appendSanitizedPolaroid(clean);
+        } catch (err) {
+          setStatusBanner(err instanceof Error ? err.message : '添加插图失败');
+        }
+        return;
+      }
+      if (picked?.error) {
+        setStatusBanner(picked.error);
+        return;
+      }
+    }
+    polaroidFileRef.current?.click();
+  };
+
+  const handleInsertPolaroidToActive = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !activeSheet) return;
+    try {
+      const clean = await sanitizeImageToWebP(file);
+      appendSanitizedPolaroid(clean);
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : '添加插图失败');
+    }
   };
 
   const updateActiveSheet = useCallback(
@@ -981,6 +1215,8 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     ).then((res) => {
       if (!nextPinned) {
         setStatusBanner('已取消桌面小组件固定');
+      } else if (res.miuiSilentBlocked) {
+        setHyperOsWidgetGuideOpen(true);
       } else if (res.pinRequested) {
         setStatusBanner('请在弹出的系统窗口中点击「添加」，将小组件放到桌面');
       } else if ((res.placedCount ?? 0) > 0) {
@@ -1015,7 +1251,10 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
       true,
       true,
     ).then((res) => {
-      if (res.pinRequested) {
+      if (res.miuiSilentBlocked) {
+        setHyperOsWidgetGuideOpen(true);
+      } else if (res.pinRequested) {
+        setHyperOsWidgetGuideOpen(false);
         setStatusBanner('请在弹出的系统窗口中点击「添加」，将小组件放到桌面');
       } else if (res.pinSupported === false) {
         setStatusBanner('当前桌面启动器不支持直接弹窗，请长按手机桌面空白处添加「落纸」小组件');
@@ -1136,7 +1375,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           onCreatePlainMemoSheet={createPlainMemoSheet}
           onDeleteActiveSheet={() => setConfirmDeleteSheetOpen(true)}
           onOpenComposer={() => setComposerOpen(true)}
-          onOpenCameraIngest={() => composerFileRef.current?.click()}
+          onOpenCameraIngest={() => void openComposerImagePicker()}
           onTriggerTearShare={triggerTearAndShare}
           onReattachClip={reattachActiveSheetClip}
           onTogglePinWidget={togglePinToWidget}
@@ -1145,7 +1384,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           }
           onQuickAppendTodoToActive={quickAppendTodoToActive}
           onUpdateActiveSheet={updateActiveSheet}
-          onRequestAddPhoto={() => polaroidFileRef.current?.click()}
+          onRequestAddPhoto={() => void openPolaroidImagePicker()}
           onUndoableDelete={(deletedBlock) => {
             if (activeSheet) {
               setUndoDelete({
@@ -1177,6 +1416,22 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           />
 
           <nav aria-label="桌面端顶部操作栏" className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant={
+                desktopStage === 'settings' && settingsSubPage === 'appearance'
+                  ? 'secondary'
+                  : 'outline'
+              }
+              size="sm"
+              seed="btn-top-appearance"
+              onClick={() => openDesktopSettings('appearance')}
+              className="min-h-10 px-3"
+            >
+              <Icon name="palette" size={16} />
+              外观背景
+            </Button>
+
             <Button
               type="button"
               variant={desktopStage === 'settings' ? 'secondary' : 'outline'}
@@ -1635,7 +1890,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                     variant="outline"
                     size="default"
                     seed="composer-camera"
-                    onClick={() => composerFileRef.current?.click()}
+                    onClick={() => void openComposerImagePicker()}
                     className="min-h-11"
                   >
                     <Icon name="camera" size={16} />
@@ -1647,7 +1902,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                     seed="composer-stock-select"
                     value={preferredStock}
                     onChange={(e) => setPreferredStock(e.target.value as PaperStock)}
-                    className="h-11"
+                    className="h-11 min-w-[8.75rem] compact:h-11"
                   >
                     <NativeSelectOption value="lined">横线活页</NativeSelectOption>
                     <NativeSelectOption value="receipt">锯齿小票</NativeSelectOption>
@@ -1764,7 +2019,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
             setTearResetKey((k) => k + 1);
           }}
           sheet={activeSheet}
-          onRequestAddPhoto={() => polaroidFileRef.current?.click()}
+          onRequestAddPhoto={() => void openPolaroidImagePicker()}
           onOpenCollabShortId={onOpenCollabShortId}
           onShareUpdated={(meta) =>
             updateActiveSheet((prev) => ({
@@ -1776,6 +2031,64 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           }
         />
       )}
+
+      {/* Xiaomi MIUI / HyperOS 3 Widget Pin Permission Helper Modal */}
+      <NativeModalDialog
+        open={hyperOsWidgetGuideOpen}
+        onClose={() => setHyperOsWidgetGuideOpen(false)}
+        title="需要开启「桌面快捷方式」权限"
+        subtitle="小米澎湃 OS（HyperOS / MIUI）默认拦截应用自动添加桌面小组件"
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-3.5 font-hand text-sm text-ink">
+          <Paper
+            stock="sticky-yellow"
+            rules="none"
+            shadow="slip"
+            tilt={false}
+            seed="hyperos-widget-steps"
+            className="space-y-1.5 px-3.5 py-3 text-xs leading-5"
+          >
+            <p className="font-bold text-ink">只需 2 步即可开启自动添加：</p>
+            <ol className="list-decimal space-y-1 ps-4 text-ink-soft">
+              <li>
+                点击下方 <strong>「前往开启权限」</strong> 进入「落纸」应用权限页；
+              </li>
+              <li>
+                找到 <strong>「桌面快捷方式」</strong>（以及「后台弹出界面」）并改为{' '}
+                <strong>「始终允许」</strong>，返回本页点「重新唤起添加」即可。
+              </li>
+            </ol>
+            <p className="pt-1 text-ink-muted">
+              手动添加方式：返回手机桌面双指捏合 → 点底部「小部件」→ 搜索「落纸」拖到桌面。
+            </p>
+          </Paper>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              seed="hyperos-retry-pin"
+              onClick={() => requestAddWidgetToHome()}
+            >
+              我已开启，重新唤起添加
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              seed="hyperos-open-perm"
+              onClick={() => {
+                void openAndroidWidgetPermissionSettings();
+              }}
+            >
+              <Icon name="settings" size={14} />
+              前往开启权限
+            </Button>
+          </div>
+        </div>
+      </NativeModalDialog>
 
       <AppUpdatePromptModal
         open={updatePromptOpen}

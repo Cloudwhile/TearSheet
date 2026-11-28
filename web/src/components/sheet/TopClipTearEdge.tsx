@@ -66,9 +66,10 @@ export function StationaryTopClipStub({ seed }: { seed: number }) {
 }
 
 /**
- * Zero-re-render 120fps interactive pull-to-tear perforation line:
- * Drives the sheet wrapper's GPU `translate3d` + `rotate` directly via `requestAnimationFrame`
- * during touch/mouse pull so React never re-renders mid-gesture.
+ * Zero-re-render 120fps interactive perforation tear line:
+ * Supports BOTH horizontal swipe-to-rip (left-to-right or right-to-left along the seam)
+ * AND downward pull-to-tear, driving GPU `translate3d` + `rotate` via `requestAnimationFrame`
+ * so React never re-renders mid-gesture.
  */
 export function TopPerforationPullZone({
   enabled,
@@ -79,10 +80,23 @@ export function TopPerforationPullZone({
   pullTargetRef?: React.RefObject<HTMLDivElement | null>;
   onTearFromTop?: () => void;
 }) {
-  const startRef = useRef<{ id: number; y: number } | null>(null);
+  const startRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    width: number;
+    dir: 'horiz' | 'vert' | null;
+    tickedHalf: boolean;
+  } | null>(null);
   const progressFillRef = useRef<HTMLDivElement | null>(null);
+  const scissorsLeadRef = useRef<HTMLSpanElement | null>(null);
   const rafRef = useRef<number | null>(null);
-  const latestPullRef = useRef(0);
+  const latestGestureRef = useRef<{ dx: number; dy: number; width: number; dir: 'horiz' | 'vert' | null }>({
+    dx: 0,
+    dy: 0,
+    width: 240,
+    dir: null,
+  });
 
   useEffect(() => {
     return () => {
@@ -94,15 +108,22 @@ export function TopPerforationPullZone({
     return null;
   }
 
-  const applyDomPull = (dy: number) => {
-    latestPullRef.current = dy;
+  const scheduleDomTearPreview = (
+    dx: number,
+    dy: number,
+    width: number,
+    dir: 'horiz' | 'vert' | null,
+  ) => {
+    latestGestureRef.current = { dx, dy, width, dir };
     if (rafRef.current !== null) return;
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
-      const pull = latestPullRef.current;
+      const g = latestGestureRef.current;
       const targetEl = pullTargetRef?.current;
       const barEl = progressFillRef.current;
-      if (pull <= 0) {
+      const scEl = scissorsLeadRef.current;
+
+      if (!g.dir || (Math.abs(g.dx) <= 0 && g.dy <= 0)) {
         if (targetEl) {
           targetEl.style.transform = '';
           targetEl.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
@@ -111,9 +132,37 @@ export function TopPerforationPullZone({
           barEl.style.transform = 'scaleX(0)';
           barEl.style.opacity = '0';
         }
+        if (scEl) {
+          scEl.style.transform = '';
+          scEl.style.transition = 'transform 0.18s ease-out';
+        }
         return;
       }
-      const clamped = Math.min(64, pull);
+
+      if (g.dir === 'horiz') {
+        const thresholdX = Math.min(132, Math.max(68, g.width * 0.32));
+        const absDx = Math.abs(g.dx);
+        const ratio = Math.min(1, absDx / thresholdX);
+        const sign = g.dx >= 0 ? 1 : -1;
+
+        if (targetEl) {
+          targetEl.style.transition = 'none';
+          targetEl.style.transformOrigin = sign >= 0 ? '14% top' : '86% top';
+          targetEl.style.transform = `translate3d(${(sign * ratio * 8).toFixed(1)}px, ${(ratio * 15).toFixed(1)}px, 0) rotate(${(-sign * ratio * 1.45).toFixed(2)}deg)`;
+        }
+        if (barEl) {
+          barEl.style.transformOrigin = sign >= 0 ? 'left center' : 'right center';
+          barEl.style.opacity = String((0.4 + ratio * 0.6).toFixed(2));
+          barEl.style.transform = `scaleX(${ratio.toFixed(3)})`;
+        }
+        if (scEl) {
+          scEl.style.transition = 'none';
+          scEl.style.transform = `translate3d(${(sign * ratio * 14).toFixed(1)}px, 0, 0)`;
+        }
+        return;
+      }
+
+      const clamped = Math.min(64, Math.max(0, g.dy));
       const ratio = Math.min(1, clamped / 42);
       const translateY = (clamped * 0.42).toFixed(1);
       const rotDeg = (-ratio * 1.15).toFixed(2);
@@ -123,6 +172,7 @@ export function TopPerforationPullZone({
         targetEl.style.transform = `translate3d(${(ratio * 2).toFixed(1)}px, ${translateY}px, 0) rotate(${rotDeg}deg)`;
       }
       if (barEl) {
+        barEl.style.transformOrigin = 'left center';
         barEl.style.opacity = String((0.35 + ratio * 0.65).toFixed(2));
         barEl.style.transform = `scaleX(${ratio.toFixed(3)})`;
       }
@@ -133,8 +183,9 @@ export function TopPerforationPullZone({
     <div
       role="button"
       tabIndex={0}
-      aria-label="向下拉动虚线撕下便签"
-      title="向下拉动此虚线撕下便签"
+      data-tear-perforation="true"
+      aria-label="横向滑动或向下拉动虚线撕开便签"
+      title="沿虚线横向划过或向下拉动即可撕下便签"
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
@@ -142,7 +193,15 @@ export function TopPerforationPullZone({
         }
       }}
       onPointerDown={(e) => {
-        startRef.current = { id: e.pointerId, y: e.clientY };
+        const rect = e.currentTarget.getBoundingClientRect();
+        startRef.current = {
+          id: e.pointerId,
+          x: e.clientX,
+          y: e.clientY,
+          width: Math.max(160, rect.width),
+          dir: null,
+          tickedHalf: false,
+        };
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
@@ -152,15 +211,43 @@ export function TopPerforationPullZone({
       onPointerMove={(e) => {
         const st = startRef.current;
         if (!st || st.id !== e.pointerId) return;
+        const dx = e.clientX - st.x;
         const dy = Math.max(0, e.clientY - st.y);
-        applyDomPull(dy);
+        const absDx = Math.abs(dx);
+
+        if (!st.dir && (absDx > 6 || dy > 6)) {
+          st.dir = absDx >= dy * 0.85 ? 'horiz' : 'vert';
+        }
+        if (!st.dir) return;
+
+        const thresholdX = Math.min(132, Math.max(68, st.width * 0.32));
+        const progress = st.dir === 'horiz' ? absDx / thresholdX : dy / 38;
+        if (!st.tickedHalf && progress >= 0.55) {
+          st.tickedHalf = true;
+          if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+            navigator.vibrate(8);
+          }
+        }
+
+        scheduleDomTearPreview(dx, dy, st.width, st.dir);
       }}
       onPointerUp={(e) => {
         const st = startRef.current;
         startRef.current = null;
-        const dy = st ? e.clientY - st.y : 0;
-        applyDomPull(0);
-        if (dy >= 38) {
+        scheduleDomTearPreview(0, 0, 240, null);
+        if (!st) return;
+
+        const dx = e.clientX - st.x;
+        const dy = e.clientY - st.y;
+        const thresholdX = Math.min(132, Math.max(68, st.width * 0.32));
+        const shouldTear =
+          st.dir === 'horiz'
+            ? Math.abs(dx) >= thresholdX
+            : st.dir === 'vert'
+              ? dy >= 38
+              : false;
+
+        if (shouldTear) {
           if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
             navigator.vibrate([14, 24, 18]);
           }
@@ -169,13 +256,16 @@ export function TopPerforationPullZone({
       }}
       onPointerCancel={() => {
         startRef.current = null;
-        applyDomPull(0);
+        scheduleDomTearPreview(0, 0, 240, null);
       }}
-      className="group relative -mx-1 mb-2.5 flex cursor-grab touch-none select-none items-center gap-2 py-1.5 active:cursor-grabbing"
+      className="group relative -mx-1 mb-2.5 flex cursor-grab touch-none select-none items-center gap-2 py-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink active:cursor-grabbing"
     >
-      <span className="inline-flex items-center gap-1 font-hand text-[11px] text-pencil-text/80 transition-colors group-hover:text-ink-soft">
+      <span
+        ref={scissorsLeadRef}
+        className="inline-flex items-center gap-1 font-hand text-[11px] text-pencil-text/85 transition-colors group-hover:text-ink-soft"
+      >
         <Icon name="scissors" size={12} className="text-marker/85" />
-        <span>下拉撕下</span>
+        <span>横滑或下拉撕开</span>
       </span>
       <div className="relative h-0.5 flex-1 border-b border-dashed border-pencil-mark/55">
         <div

@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { InkProvider } from '@/lib/ink/react';
+import {
+  applyWorkspaceAppearanceToDom,
+  loadWorkspaceAppearance,
+} from '@/lib/theme/workspaceTheme';
+import {
+  installGlobalHardwareBackBridge,
+  registerBackHandler,
+} from '@/lib/native/backNavigation';
 import { StudioPage } from '@/pages/StudioPage';
 import { CollabSheetPage } from '@/pages/CollabSheetPage';
 import { WebSharePortalPage } from '@/pages/WebSharePortalPage';
@@ -27,10 +35,20 @@ export function App() {
   const [mobilePerf, setMobilePerf] = useState<boolean>(detectMobilePerfMode);
 
   useEffect(() => {
+    installGlobalHardwareBackBridge();
+    applyWorkspaceAppearanceToDom(loadWorkspaceAppearance());
     const onPopState = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (!inAppShortId) return;
+    return registerBackHandler(25, () => {
+      setInAppShortId(null);
+      return true;
+    });
+  }, [inAppShortId]);
 
   useEffect(() => {
     if (Capacitor.isNativePlatform() || typeof window.matchMedia !== 'function') {

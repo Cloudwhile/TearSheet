@@ -36,6 +36,14 @@ import {
   rememberCustomStamp,
   removeSavedCustomStamp,
 } from '@/lib/collab/persona';
+import {
+  applyWorkspaceAppearanceToDom,
+  DEFAULT_WORKSPACE_BG_COLOR,
+  getDefaultWorkspaceAppearance,
+  isLightColor,
+  loadWorkspaceAppearance,
+  saveWorkspaceAppearance,
+} from '@/lib/theme/workspaceTheme';
 import { icons } from '@/lib/ink/art/icons';
 import { tokenize, validateArt } from '@/lib/ink/art/dsl';
 import type { TearSheet } from '@/types/sheet';
@@ -381,6 +389,30 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     const afterRemove = removeSavedCustomStamp(imgStamp[0]);
     expect(afterRemove.some((s) => s.label === '猫爪章')).toBe(false);
 
+    // Large crisp stamp image (>128KB, <=384KB) is preserved in presets without being dropped
+    const crispStampDataUrl = 'data:image/webp;base64,' + 'A'.repeat(180_000);
+    const savedCrisp = rememberCustomStamp('高清图章', '#c2412d', crispStampDataUrl);
+    expect(savedCrisp[0]?.imageDataUrl).toBe(crispStampDataUrl);
+
+    // Custom workspace background color & background image apply cleanly to root CSS variables
+    const savedApp = saveWorkspaceAppearance({
+      bgColor: '#d5c2a5',
+      bgImageDataUrl: 'data:image/webp;base64,UklGRggAAABXRUJQVlA4IA==',
+      bgVeilOpacity: 0.25,
+      bgBlurPx: 4,
+    });
+    expect(loadWorkspaceAppearance()).toEqual(savedApp);
+    applyWorkspaceAppearanceToDom(savedApp);
+    expect(document.documentElement.style.getPropertyValue('--ll-desk')).toBe('#d5c2a5');
+    expect(document.documentElement.dataset.hasCustomDeskBg).toBe('true');
+    expect(isLightColor('#d5c2a5')).toBe(true);
+    expect(isLightColor('#483f38')).toBe(false);
+    saveWorkspaceAppearance(getDefaultWorkspaceAppearance());
+    expect(document.documentElement.style.getPropertyValue('--ll-desk')).toBe(
+      DEFAULT_WORKSPACE_BG_COLOR,
+    );
+    expect(document.documentElement.dataset.hasCustomDeskBg).toBeUndefined();
+
     // Verify computeShareContentFingerprint detects rewritten content while ignoring check/stamp mutations
     const baseSheet: TearSheet = {
       id: 'fp_sheet_1',
@@ -437,5 +469,55 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
       },
     });
     expect(hybridRes.sheet.blocks.length).toBeGreaterThanOrEqual(2);
+
+    // Verify hierarchical hardware/gesture back stack peels open dialogs -> inner overlays -> sub-pages -> root
+    const { dispatchHardwareBack, registerBackHandler } = await import(
+      '@/lib/native/backNavigation'
+    );
+    const events: string[] = [];
+    const mockDialog = document.createElement('dialog');
+    mockDialog.setAttribute('open', '');
+    mockDialog.close = () => {
+      mockDialog.removeAttribute('open');
+      events.push('dialog-closed');
+    };
+    document.body.appendChild(mockDialog);
+
+    let drawerOpen = true;
+    let pageDepth = 2;
+    const unregPage = registerBackHandler(10, () => {
+      if (pageDepth > 0) {
+        pageDepth -= 1;
+        events.push(`page-back-to-${pageDepth}`);
+        return true;
+      }
+      return false;
+    });
+    const unregDrawer = registerBackHandler(30, () => {
+      if (drawerOpen) {
+        drawerOpen = false;
+        events.push('drawer-closed');
+        return true;
+      }
+      return false;
+    });
+
+    try {
+      expect(dispatchHardwareBack()).toBe(true); // 1st back closes topmost <dialog[open]>
+      expect(dispatchHardwareBack()).toBe(true); // 2nd back closes priority-30 drawer
+      expect(dispatchHardwareBack()).toBe(true); // 3rd back steps sub-page 2 -> 1
+      expect(dispatchHardwareBack()).toBe(true); // 4th back steps sub-page 1 -> 0 (root)
+      expect(dispatchHardwareBack()).toBe(false); // 5th back at root allows app exit
+      expect(events).toEqual([
+        'dialog-closed',
+        'drawer-closed',
+        'page-back-to-1',
+        'page-back-to-0',
+      ]);
+    } finally {
+      unregDrawer();
+      unregPage();
+      mockDialog.remove();
+    }
   });
 });

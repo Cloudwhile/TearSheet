@@ -11,6 +11,7 @@ import type { VersionReleaseNote } from '@/lib/about/aboutCatalog';
 import type { ApkUpdateProgressPayload } from '@/lib/native/nativeBridge';
 import type { ActiveAlarmAlert } from '@/lib/reminder/deadlineAlarm';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
+import { registerBackHandler } from '@/lib/native/backNavigation';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import {
   BinderSheetItem,
@@ -67,6 +68,7 @@ interface MobileBinderWorkspaceProps {
   onDismissAlarm: (alarmKey: string) => void;
   onDismissBanner: () => void;
   onChangeView: (view: MobileTabView) => void;
+  onOpenAppearanceSettings?: () => void;
   onSelectSheet: (id: string, openDetail?: boolean) => void;
   onCreateBlankSheet: () => void;
   onCreatePlainMemoSheet: () => void;
@@ -140,6 +142,22 @@ export function MobileBinderWorkspace({
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   }, [mobileView]);
+
+  useEffect(() => {
+    if (mobileView !== 'binder' || (!searchOpen && !peekingId)) return;
+    return registerBackHandler(20, () => {
+      if (searchOpen) {
+        setSearchOpen(false);
+        setBinderQuery('');
+        return true;
+      }
+      if (peekingId) {
+        setPeekingId(null);
+        return true;
+      }
+      return false;
+    });
+  }, [mobileView, peekingId, searchOpen]);
 
   const filteredSheets = useMemo(() => {
     const q = binderQuery.trim().toLowerCase();
@@ -268,20 +286,37 @@ export function MobileBinderWorkspace({
             className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-3"
           >
             <TearSheetLogo variant="compact" />
-            <Button
-              type="button"
-              variant={searchOpen ? 'secondary' : 'ghost'}
-              size="icon-sm"
-              seed="m-btn-search-toggle"
-              onClick={() => {
-                setSearchOpen((v) => !v);
-                if (searchOpen) setBinderQuery('');
-              }}
-              aria-label={searchOpen ? '关闭活页搜索' : '搜索活页夹'}
-              className="size-9"
-            >
-              <Icon name={searchOpen ? 'x' : 'search'} size={17} />
-            </Button>
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                seed="m-btn-appearance"
+                onClick={() => {
+                  onChangeSettingsSubPage('appearance');
+                  onChangeView('settings');
+                }}
+                title="自定义背景颜色与背景图片"
+                aria-label="自定义背景颜色与背景图片"
+                className="size-9"
+              >
+                <Icon name="palette" size={17} />
+              </Button>
+              <Button
+                type="button"
+                variant={searchOpen ? 'secondary' : 'ghost'}
+                size="icon-sm"
+                seed="m-btn-search-toggle"
+                onClick={() => {
+                  setSearchOpen((v) => !v);
+                  if (searchOpen) setBinderQuery('');
+                }}
+                aria-label={searchOpen ? '关闭活页搜索' : '搜索活页夹'}
+                className="size-9"
+              >
+                <Icon name={searchOpen ? 'x' : 'search'} size={17} />
+              </Button>
+            </div>
           </Paper>
 
           <Paper

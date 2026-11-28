@@ -1142,9 +1142,17 @@
     appearance: base-select;
   }
   :is([data-slot="native-select"], [data-slot="calendar-dropdown"] select):not([multiple]) {
-    border: 0;
-    color: inherit;
     font: inherit;
+    color: inherit;
+    border: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding-block: 0;
+    line-height: 1.15;
+    font-size-adjust: none;
+    text-align: center;
+    text-align-last: center;
   }
   :is([data-slot="native-select"], [data-slot="calendar-dropdown"] select)::picker-icon {
     display: none;

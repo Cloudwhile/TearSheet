@@ -49,7 +49,7 @@ function NativeSelect({
         data-size={size}
         ref={ref}
         className={cn(
-          "h-full w-full min-w-0 appearance-none bg-transparent ps-3 pe-10 aria-invalid:pe-14 outline-none text-[length:inherit] disabled:cursor-not-allowed disabled:text-pencil-text has-[option[value='']:checked]:text-(--ll-placeholder) forced-colors:aria-invalid:underline forced-colors:aria-invalid:decoration-wavy",
+          "inline-flex h-full w-full min-w-0 cursor-pointer appearance-none items-center justify-center bg-transparent py-0 ps-7 pe-7 text-center leading-[1.15] [font-size-adjust:none] [text-align-last:center] aria-invalid:pe-12 outline-none text-[length:inherit] disabled:cursor-not-allowed disabled:text-pencil-text has-[option[value='']:checked]:text-(--ll-placeholder) forced-colors:aria-invalid:underline forced-colors:aria-invalid:decoration-wavy",
           split.control
         )}
         {...props}
@@ -58,9 +58,9 @@ function NativeSelect({
       </select>
       <Icon
         name="chevron-down"
-        size={16}
+        size={15}
         data-slot="native-select-icon"
-        className="pointer-events-none absolute end-2 top-1/2 -translate-y-1/2 text-ink-soft select-none group-has-[select:disabled]/native-select:text-pencil-text"
+        className="pointer-events-none absolute end-2.5 top-1/2 -translate-y-1/2 text-ink-soft select-none group-has-[select:disabled]/native-select:text-pencil-text"
       />
     </span>
   )

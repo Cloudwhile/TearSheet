@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import type { Block, PaperStock, SheetKind, StampMark, TearSheet } from '@/types/sheet';
 import { pencilDividerPath } from '@/lib/ink/seededInk';
 import {
@@ -6,6 +7,10 @@ import {
   spanCharLength,
   type SpanStylePatch,
 } from '@/lib/ink/spanRangeStyler';
+import { pickNativeImageForApp } from '@/lib/native/nativeBridge';
+import { registerBackHandler } from '@/lib/native/backNavigation';
+import { sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
+import { SHEET_BG_PRESETS } from '@/lib/theme/workspaceTheme';
 import {
   InlineSpanView,
   PolaroidFrame,
@@ -22,7 +27,11 @@ import { Button } from '@/components/ui/button';
 import { ConfirmDangerDialog } from '@/components/ui/ConfirmDangerDialog';
 import { Input } from '@/components/ui/input';
 import { Icon } from '@/components/ui/icon';
-import { postRelayShareOp } from '@/lib/relay/relayClient';
+import {
+  fetchRelayImageAsDataUrl,
+  postRelayShareOp,
+  resolveRelayAssetUrl,
+} from '@/lib/relay/relayClient';
 import { SwipeableTodoRow } from './SwipeableTodoRow';
 import {
   SelectionStyleTooltip,
@@ -762,19 +771,22 @@ export function SheetCanvas({
   };
 
   const appendCalloutBlock = () => {
+    const newCalloutId = `cal_${Date.now().toString(36)}`;
     onUpdateSheet?.((prev) => ({
       ...prev,
       updatedAt: Date.now(),
       blocks: [
         ...prev.blocks,
         {
-          id: `cal_${Date.now().toString(36)}`,
+          id: newCalloutId,
           type: 'callout',
           calloutTone: 'yellow',
-          spans: [{ kind: 'text', text: '写下重点备注…' }],
+          spans: [],
         },
       ],
     }));
+    setNoteDraft('');
+    setEditingNoteId(newCalloutId);
   };
 
   const topRightSticker = sheet.stickers?.find((s) => s.anchor === 'top-right');
@@ -1009,7 +1021,9 @@ export function SheetCanvas({
           }
 
           if (block.type === 'callout') {
-            const plainTxt = (block.spans ?? []).map((s) => s.text ?? '').join('');
+            const rawPlainTxt = (block.spans ?? []).map((s) => s.text ?? '').join('');
+            const plainTxt = rawPlainTxt === '写下重点备注…' ? '' : rawPlainTxt;
+            const hasRealContent = Boolean(plainTxt.trim());
             const isEditingThis = editingNoteId === block.id;
             return (
               <li key={block.id} className="my-3.5">
@@ -1043,25 +1057,43 @@ export function SheetCanvas({
                           rows={2}
                           autoFocus
                           value={noteDraft}
+                          placeholder="写下重点备注…"
+                          aria-label="编辑便签内容"
                           onChange={(e) => setNoteDraft(e.target.value)}
                           onBlur={() => {
                             setEditingNoteId(null);
-                            if (noteDraft.trim()) {
-                              onUpdateSheet?.((prev) => ({
-                                ...prev,
-                                updatedAt: Date.now(),
-                                blocks: prev.blocks.map((b) =>
-                                  b.id === block.id
-                                    ? { ...b, spans: [{ kind: 'text', text: noteDraft }] }
-                                    : b,
-                                ),
-                              }));
-                            }
+                            const trimmed = noteDraft.trim();
+                            onUpdateSheet?.((prev) => ({
+                              ...prev,
+                              updatedAt: Date.now(),
+                              blocks: prev.blocks.map((b) =>
+                                b.id === block.id
+                                  ? {
+                                      ...b,
+                                      spans: trimmed ? [{ kind: 'text', text: noteDraft }] : [],
+                                    }
+                                  : b,
+                              ),
+                            }));
                           }}
-                          className="w-full resize-none field-sizing-content border-b border-ink-you bg-transparent font-hand text-[16px] leading-7 text-ink focus:outline-none"
+                          className="w-full resize-none field-sizing-content border-b border-ink-you bg-transparent font-hand text-[16px] leading-7 text-ink placeholder:text-pencil-text/65 focus:outline-none"
                         />
-                      ) : (
+                      ) : hasRealContent ? (
                         renderOffsetSpans(block, blockSeed)
+                      ) : editable ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNoteDraft('');
+                            setEditingNoteId(block.id);
+                          }}
+                          aria-label="点击填写便签内容"
+                          className="w-full cursor-text text-left font-hand text-[16px] leading-7 text-pencil-text/65 hover:text-ink-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
+                        >
+                          写下重点备注…
+                        </button>
+                      ) : (
+                        <span className="text-pencil-text/65">暂无备注</span>
                       )}
                     </div>
 
@@ -1378,11 +1410,144 @@ export function SheetCanvas({
     </>
   );
 
+  const sheetBgColorInputId = useId();
+  const sheetBgInputRef = useRef<HTMLInputElement | null>(null);
+  const [bgPanelOpen, setBgPanelOpen] = useState(false);
+  const [busySheetBg, setBusySheetBg] = useState(false);
+
+  useEffect(() => {
+    if (!activeSelection && !editingNoteId && !bgPanelOpen) return;
+    return registerBackHandler(40, () => {
+      if (activeSelection) {
+        setActiveSelection(null);
+        window.getSelection()?.removeAllRanges();
+        return true;
+      }
+      if (editingNoteId) {
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        setEditingNoteId(null);
+        return true;
+      }
+      if (bgPanelOpen) {
+        setBgPanelOpen(false);
+        return true;
+      }
+      return false;
+    });
+  }, [activeSelection, bgPanelOpen, editingNoteId]);
+  const [sheetBgError, setSheetBgError] = useState<string | null>(null);
+  const [resolvedSheetBg, setResolvedSheetBg] = useState<string>(() =>
+    sheet.customBgImage?.startsWith('data:')
+      ? sheet.customBgImage
+      : resolveRelayAssetUrl(sheet.customBgImage),
+  );
+
+  useEffect(() => {
+    const rawBg = sheet.customBgImage;
+    if (!rawBg) {
+      setResolvedSheetBg('');
+      return;
+    }
+    if (rawBg.startsWith('data:')) {
+      setResolvedSheetBg(rawBg);
+      return;
+    }
+    let cancelled = false;
+    setResolvedSheetBg(resolveRelayAssetUrl(rawBg));
+    void fetchRelayImageAsDataUrl(rawBg).then((u) => {
+      if (!cancelled && u) setResolvedSheetBg(u);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [sheet.customBgImage]);
+
+  const applySheetBgImageDataUrl = (dataUrl: string) => {
+    onUpdateSheet?.((prev) => ({
+      ...prev,
+      customBgImage: dataUrl,
+      customBgVeil: prev.customBgVeil ?? 0.72,
+      updatedAt: Date.now(),
+    }));
+  };
+
+  const triggerPickSheetBgImage = async () => {
+    setSheetBgError(null);
+    if (Capacitor.isNativePlatform()) {
+      setBusySheetBg(true);
+      try {
+        const picked = await pickNativeImageForApp({ maxEdge: 960, preserveAlpha: false });
+        if (picked?.cancelled) return;
+        if (picked?.picked && picked.dataUrl) {
+          const clean = await sanitizeImageToWebP(picked.dataUrl, 960, 0.78);
+          applySheetBgImageDataUrl(clean.dataUrl);
+          return;
+        }
+        if (picked?.error) {
+          setSheetBgError(picked.error);
+          return;
+        }
+      } catch (err) {
+        setSheetBgError(err instanceof Error ? err.message : '读取背景图失败');
+      } finally {
+        setBusySheetBg(false);
+      }
+    }
+    sheetBgInputRef.current?.click();
+  };
+
+  const handleSheetBgFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSheetBgError(null);
+    setBusySheetBg(true);
+    try {
+      const clean = await sanitizeImageToWebP(file, 960, 0.78);
+      applySheetBgImageDataUrl(clean.dataUrl);
+    } catch (err) {
+      setSheetBgError(err instanceof Error ? err.message : '无法解析该背景图片');
+    } finally {
+      setBusySheetBg(false);
+    }
+  };
+
   const renderStockSheet = () => {
     const topFastener = isTornFromTop ? false : ('binder-clip' as const);
     const commonPadding = isTornFromTop
       ? 'relative min-h-[24rem] px-4 pt-6 pb-8 sm:px-7 sm:pt-7'
       : 'relative min-h-[24rem] px-4 pt-8 pb-8 sm:px-7 sm:pt-9';
+
+    const allowCustomPaperLook = sheet.stock !== 'confidential_kraft';
+    const customPaperStyle: React.CSSProperties | undefined =
+      allowCustomPaperLook && sheet.customBgColor
+        ? ({
+            '--ll-paper': sheet.customBgColor,
+            '--ll-graph': sheet.customBgColor,
+            '--ll-card': sheet.customBgColor,
+            '--ll-pad': sheet.customBgColor,
+            '--ll-slip': sheet.customBgColor,
+            '--ll-stock': sheet.customBgColor,
+          } as React.CSSProperties)
+        : undefined;
+
+    const wrappedInnerBody =
+      allowCustomPaperLook && resolvedSheetBg ? (
+        <>
+          <span
+            aria-hidden="true"
+            data-sheet-custom-bg-img="true"
+            style={{
+              backgroundImage: `url("${resolvedSheetBg.replace(/"/g, '\\"')}")`,
+              opacity: Math.max(0.08, Math.min(0.85, 1 - (sheet.customBgVeil ?? 0.72))),
+            }}
+            className="pointer-events-none absolute inset-1 z-0 rounded-2xs bg-cover bg-center bg-no-repeat"
+          />
+          <div className="relative z-10">{sheetInnerBody}</div>
+        </>
+      ) : (
+        sheetInnerBody
+      );
 
     switch (sheet.stock) {
       case 'lined':
@@ -1397,9 +1562,10 @@ export function SheetCanvas({
             curl
             tilt={0.16}
             seed={sheet.seed}
+            style={customPaperStyle}
             className={commonPadding}
           >
-            {sheetInnerBody}
+            {wrappedInnerBody}
           </Paper>
         );
 
@@ -1415,9 +1581,10 @@ export function SheetCanvas({
             curl
             tilt={-0.16}
             seed={sheet.seed}
+            style={customPaperStyle}
             className={commonPadding}
           >
-            {sheetInnerBody}
+            {wrappedInnerBody}
           </Paper>
         );
 
@@ -1432,9 +1599,10 @@ export function SheetCanvas({
             shadow="card"
             tilt={0.18}
             seed={sheet.seed}
+            style={customPaperStyle}
             className={commonPadding}
           >
-            {sheetInnerBody}
+            {wrappedInnerBody}
           </Paper>
         );
 
@@ -1449,11 +1617,12 @@ export function SheetCanvas({
             shadow="slip"
             tilt={-0.14}
             seed={sheet.seed}
+            style={customPaperStyle}
             className={`relative mx-auto min-h-[24rem] max-w-xl px-4 font-type sm:px-7 ${
               isTornFromTop ? 'pt-6 pb-8 sm:pt-7 sm:pb-9' : 'py-8 sm:py-9'
             }`}
           >
-            {sheetInnerBody}
+            {wrappedInnerBody}
           </Paper>
         );
 
@@ -1484,6 +1653,14 @@ export function SheetCanvas({
       onKeyUp={inspectDomSelection}
       className="relative mx-auto w-full min-w-0 max-w-2xl"
     >
+      <input
+        ref={sheetBgInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleSheetBgFileChange}
+        className="hidden"
+      />
+
       {editable && (
         <SelectionStyleTooltip
           selection={activeSelection}
@@ -1493,85 +1670,248 @@ export function SheetCanvas({
       )}
 
       {editable && showStockSwitcher && (
-        <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
-          <Paper
-            stock="paper"
-            rules="none"
-            shadow="slip"
-            tilt={false}
-            seed={`stock-strip:${sheet.seed}`}
-            role="group"
-            aria-label="切换纸张底纹"
-            className="min-w-0 max-w-full px-2 py-1.5"
-          >
-            <div className="flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {STOCK_LABELS.filter((st) => allowConfidentialStock || !st.isSecret).map((st) => {
-                const active = sheet.stock === st.id;
-                return (
+        <div className="mb-4 space-y-2">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <Paper
+              stock="paper"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              seed={`stock-strip:${sheet.seed}`}
+              role="group"
+              aria-label="切换纸张底纹"
+              className="min-w-0 max-w-full px-2 py-1.5"
+            >
+              <div className="flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                {STOCK_LABELS.filter((st) => allowConfidentialStock || !st.isSecret).map((st) => {
+                  const active = sheet.stock === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        onUpdateSheet?.((prev) => ({
+                          ...prev,
+                          stock: st.id,
+                          headerStamp:
+                            st.id === 'confidential_kraft'
+                              ? { label: '机密', tone: 'red' }
+                              : prev.headerStamp?.label === '机密'
+                                ? { label: isMemoMode ? '通知' : '待办', tone: 'marker' }
+                                : prev.headerStamp,
+                          updatedAt: Date.now(),
+                        }))
+                      }
+                      className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xs px-2.5 font-hand text-[13px] leading-none transition-colors sm:text-sm ${
+                        active
+                          ? 'bg-hi/75 font-bold text-ink'
+                          : 'text-ink-soft hover:bg-paper-shade/70 hover:text-ink'
+                      }`}
+                    >
+                      {st.isSecret && <Icon name="lock" size={13} className="text-red" />}
+                      <span>{st.label}</span>
+                    </button>
+                  );
+                })}
+
+                {sheet.stock !== 'confidential_kraft' && (
                   <button
-                    key={st.id}
                     type="button"
-                    aria-pressed={active}
+                    aria-expanded={bgPanelOpen}
+                    onClick={() => setBgPanelOpen((v) => !v)}
+                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center justify-center gap-1 rounded-xs border border-dashed px-2.5 font-hand text-[13px] leading-none transition-colors sm:text-sm ${
+                      bgPanelOpen || sheet.customBgColor || sheet.customBgImage
+                        ? 'border-marker bg-hi/55 font-bold text-ink'
+                        : 'border-pencil-mark/60 text-ink-soft hover:bg-paper-shade/70 hover:text-ink'
+                    }`}
+                  >
+                    <Icon name="palette" size={13} />
+                    <span>纸面背景</span>
+                  </button>
+                )}
+              </div>
+            </Paper>
+
+            <Paper
+              stock="paper"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              seed={`kind-strip:${sheet.seed}`}
+              role="group"
+              aria-label="切换清单或普通备忘录模式"
+              className="inline-flex items-center gap-1 px-1.5 py-1"
+            >
+              <button
+                type="button"
+                aria-pressed={!isMemoMode}
+                onClick={() => handleToggleSheetKind('checklist')}
+                className={`inline-flex min-h-7 cursor-pointer items-center justify-center gap-1 rounded-xs px-2.5 text-xs leading-none transition-colors ${
+                  !isMemoMode ? 'bg-ink font-bold text-paper' : 'text-ink-soft hover:text-ink'
+                }`}
+              >
+                <Icon name="square-check" size={14} />
+                <span>待办清单</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={isMemoMode}
+                onClick={() => handleToggleSheetKind('memo')}
+                className={`inline-flex min-h-7 cursor-pointer items-center justify-center gap-1 rounded-xs px-2.5 text-xs leading-none transition-colors ${
+                  isMemoMode ? 'bg-ink font-bold text-paper' : 'text-ink-soft hover:text-ink'
+                }`}
+              >
+                <Icon name="file-text" size={14} />
+                <span>普通备忘录</span>
+              </button>
+            </Paper>
+          </div>
+
+          {bgPanelOpen && sheet.stock !== 'confidential_kraft' && (
+            <Paper
+              stock="slip"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              seed={`sheet-bg-panel:${sheet.seed}`}
+              className="space-y-2.5 px-3.5 py-2.5 font-hand text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-ink">当前便签纸面背景（导出长图与分享同步生效）</span>
+                {(sheet.customBgColor || sheet.customBgImage) && (
+                  <button
+                    type="button"
                     onClick={() =>
                       onUpdateSheet?.((prev) => ({
                         ...prev,
-                        stock: st.id,
-                        headerStamp:
-                          st.id === 'confidential_kraft'
-                            ? { label: '机密', tone: 'red' }
-                            : prev.headerStamp?.label === '机密'
-                              ? { label: isMemoMode ? '通知' : '待办', tone: 'marker' }
-                              : prev.headerStamp,
+                        customBgColor: undefined,
+                        customBgImage: undefined,
+                        customBgVeil: undefined,
                         updatedAt: Date.now(),
                       }))
                     }
-                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xs px-2 font-hand text-[13px] transition-colors sm:px-2.5 sm:text-sm ${
-                      active
-                        ? 'bg-hi/75 font-bold text-ink'
-                        : 'text-ink-soft hover:bg-paper-shade/70 hover:text-ink'
-                    }`}
+                    className="cursor-pointer font-bold text-red hover:underline"
                   >
-                    {st.isSecret && <Icon name="lock" size={13} className="text-red" />}
-                    {st.label}
+                    恢复默认纸张
                   </button>
-                );
-              })}
-            </div>
-          </Paper>
+                )}
+              </div>
 
-          <Paper
-            stock="paper"
-            rules="none"
-            shadow="slip"
-            tilt={false}
-            seed={`kind-strip:${sheet.seed}`}
-            role="group"
-            aria-label="切换清单或普通备忘录模式"
-            className="inline-flex items-center gap-1 px-1.5 py-1"
-          >
-            <button
-              type="button"
-              aria-pressed={!isMemoMode}
-              onClick={() => handleToggleSheetKind('checklist')}
-              className={`inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-xs px-2.5 text-xs transition-colors ${
-                !isMemoMode ? 'bg-ink font-bold text-paper' : 'text-ink-soft hover:text-ink'
-              }`}
-            >
-              <Icon name="square-check" size={14} />
-              待办清单
-            </button>
-            <button
-              type="button"
-              aria-pressed={isMemoMode}
-              onClick={() => handleToggleSheetKind('memo')}
-              className={`inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-xs px-2.5 text-xs transition-colors ${
-                isMemoMode ? 'bg-ink font-bold text-paper' : 'text-ink-soft hover:text-ink'
-              }`}
-            >
-              <Icon name="file-text" size={14} />
-              普通备忘录
-            </button>
-          </Paper>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SHEET_BG_PRESETS.map((preset) => {
+                  const active =
+                    (sheet.customBgColor ?? '').toLowerCase() === preset.color.toLowerCase();
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() =>
+                        onUpdateSheet?.((prev) => ({
+                          ...prev,
+                          customBgColor: preset.color,
+                          updatedAt: Date.now(),
+                        }))
+                      }
+                      className={`inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-xs border px-2 py-0.5 transition-transform active:scale-95 ${
+                        active
+                          ? 'border-ink bg-hi/65 font-bold text-ink'
+                          : 'border-line-soft bg-paper text-ink-soft hover:text-ink'
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: preset.color }}
+                        className="size-3.5 rounded-full border border-ink/25"
+                      />
+                      <span>{preset.name}</span>
+                    </button>
+                  );
+                })}
+
+                <label
+                  htmlFor={sheetBgColorInputId}
+                  className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-xs border border-pencil-mark bg-paper px-2 py-0.5 text-ink"
+                >
+                  <input
+                    id={sheetBgColorInputId}
+                    type="color"
+                    value={sheet.customBgColor || '#f8f5ee'}
+                    onChange={(e) =>
+                      onUpdateSheet?.((prev) => ({
+                        ...prev,
+                        customBgColor: e.target.value,
+                        updatedAt: Date.now(),
+                      }))
+                    }
+                    className="size-4 cursor-pointer border-0 bg-transparent p-0"
+                  />
+                  <span>自选颜色</span>
+                </label>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={busySheetBg}
+                  seed={`sheet-bg-img:${sheet.seed}`}
+                  onClick={() => void triggerPickSheetBgImage()}
+                >
+                  <Icon name="image" size={12} />
+                  {busySheetBg
+                    ? '处理中…'
+                    : sheet.customBgImage
+                      ? '更换背景图'
+                      : '添加背景图'}
+                </Button>
+
+                {sheet.customBgImage && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateSheet?.((prev) => ({
+                        ...prev,
+                        customBgImage: undefined,
+                        updatedAt: Date.now(),
+                      }))
+                    }
+                    className="cursor-pointer px-1.5 py-0.5 font-bold text-red hover:underline"
+                  >
+                    移除背景图
+                  </button>
+                )}
+              </div>
+
+              {sheet.customBgImage && (
+                <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                  <label className="flex min-w-[12rem] flex-1 items-center gap-2 text-ink-soft">
+                    <span className="shrink-0">底图柔和度：</span>
+                    <input
+                      type="range"
+                      min={0.25}
+                      max={0.9}
+                      step={0.05}
+                      value={sheet.customBgVeil ?? 0.72}
+                      onChange={(e) =>
+                        onUpdateSheet?.((prev) => ({
+                          ...prev,
+                          customBgVeil: Number(e.target.value),
+                          updatedAt: Date.now(),
+                        }))
+                      }
+                      className="flex-1 cursor-pointer accent-marker"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {sheetBgError && (
+                <p role="alert" className="font-bold text-red">
+                  {sheetBgError}
+                </p>
+              )}
+            </Paper>
+          )}
         </div>
       )}
 
