@@ -234,39 +234,31 @@ export function RubberStamp({
   subLabel,
   customColor,
   imageDataUrl,
-  seed,
+  seed = 1,
   compact = false,
+  onInspectImage,
 }: {
   label: string;
   tone?: StampTone;
   subLabel?: string;
   customColor?: string;
   imageDataUrl?: string;
-  seed: number;
+  seed?: number;
   compact?: boolean;
+  onInspectImage?: () => void;
 }) {
   if (imageDataUrl) {
     const borderInk = customColor || '#c2412d';
     const deg = (((seed * 37) % 36) - 18) / 10;
-    return (
-      <span
-        role="img"
-        aria-label={label ? `图片印章：${label}` : '图片印章'}
-        style={{
-          borderColor: borderInk,
-          color: borderInk,
-          transform: `rotate(${deg.toFixed(1)}deg)`,
-          backgroundColor: `color-mix(in srgb, ${borderInk} 8%, #fffdf8)`,
-        }}
-        className="inline-flex items-center gap-1.5 rounded-sm border-2 px-1.5 py-1 align-middle shadow-2xs select-none"
-      >
+    const inner = (
+      <>
         <img
           src={imageDataUrl}
           alt={label || '印章图案'}
           className={`${compact ? 'size-9' : 'size-11'} shrink-0 rounded-2xs object-contain`}
         />
         {(Boolean(label.trim()) || Boolean(subLabel)) && (
-          <span className="flex flex-col pr-0.5 leading-tight">
+          <span className="flex flex-col pr-0.5 text-left leading-tight">
             {Boolean(label.trim()) && (
               <span className="font-hand text-xs font-bold">{label}</span>
             )}
@@ -275,6 +267,45 @@ export function RubberStamp({
             )}
           </span>
         )}
+      </>
+    );
+
+    if (onInspectImage) {
+      return (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspectImage();
+          }}
+          title="点击查看印章内大图"
+          aria-label={label ? `点击查看图片印章大图：${label}` : '点击查看图片印章大图'}
+          style={{
+            borderColor: borderInk,
+            color: borderInk,
+            transform: `rotate(${deg.toFixed(1)}deg)`,
+            backgroundColor: `color-mix(in oklab, ${borderInk} 8%, #fffdf8)`,
+          }}
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-sm border-2 px-1.5 py-1 align-middle shadow-2xs transition-transform select-none hover:scale-105 active:scale-95"
+        >
+          {inner}
+        </button>
+      );
+    }
+
+    return (
+      <span
+        role="img"
+        aria-label={label ? `图片印章：${label}` : '图片印章'}
+        style={{
+          borderColor: borderInk,
+          color: borderInk,
+          transform: `rotate(${deg.toFixed(1)}deg)`,
+          backgroundColor: `color-mix(in oklab, ${borderInk} 8%, #fffdf8)`,
+        }}
+        className="inline-flex items-center gap-1.5 rounded-sm border-2 px-1.5 py-1 align-middle shadow-2xs select-none"
+      >
+        {inner}
       </span>
     );
   }

@@ -8,6 +8,7 @@ import {
   EXCLUSIVE_OVERLAY_EVENT,
 } from './DeadlinePopover';
 import { CustomStampBar } from './CustomStampBar';
+import { StampImagePreviewDialog } from './StampImagePreviewDialog';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Paper } from '@/components/ui/paper';
@@ -83,6 +84,7 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
   const [editingText, setEditingText] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [swipeDx, setSwipeDx] = useState(0);
+  const [inspectingStamp, setInspectingStamp] = useState<StampMark | null>(null);
   const traySourceId = `tray:${block.id}`;
 
   useEffect(() => {
@@ -550,6 +552,9 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                       imageDataUrl={st.imageDataUrl}
                       seed={seed + st.seedOffset}
                       compact
+                      onInspectImage={
+                        st.imageDataUrl ? () => setInspectingStamp(st) : undefined
+                      }
                     />
                     {removable && (
                       <button
@@ -572,6 +577,20 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
           )}
         </div>
       </div>
+
+      {inspectingStamp && (
+        <StampImagePreviewDialog
+          stamp={inspectingStamp}
+          onClose={() => setInspectingStamp(null)}
+          canRemove={Boolean(
+            onRemoveStamp &&
+              (canRemoveStamp ? canRemoveStamp(inspectingStamp) : editable),
+          )}
+          onRemove={
+            onRemoveStamp ? () => onRemoveStamp(inspectingStamp.id) : undefined
+          }
+        />
+      )}
 
       {showDropLineBelow && (
         <div

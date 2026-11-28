@@ -101,7 +101,7 @@ export function rememberCustomStamp(
 ): CustomStampPreset[] {
   const cleaned = label.trim().slice(0, 8);
   const safeImg =
-    imageDataUrl && imageDataUrl.startsWith('data:image/') && imageDataUrl.length <= 131072
+    imageDataUrl && imageDataUrl.startsWith('data:image/') && imageDataUrl.length <= 393216
       ? imageDataUrl
       : undefined;
   if (!cleaned && !safeImg) return loadSavedCustomStamps();

@@ -1,4 +1,6 @@
 import React, { useId, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import type { StampMark } from '@/types/sheet';
 import {
   loadSavedCustomStamps,
   rememberCustomStamp,
@@ -7,7 +9,9 @@ import {
   STAMP_PRESETS,
   type CustomStampPreset,
 } from '@/lib/collab/persona';
+import { pickNativeImageForApp } from '@/lib/native/nativeBridge';
 import { sanitizeStampImageToDataUrl } from '@/lib/privacy/imageSanitizer';
+import { StampImagePreviewDialog } from './StampImagePreviewDialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -38,18 +42,51 @@ export function CustomStampBar({
   const [customColor, setCustomColor] = useState<string>(STAMP_COLOR_SWATCHES[0].color);
   const [customImgDataUrl, setCustomImgDataUrl] = useState<string | undefined>(undefined);
   const [busyImg, setBusyImg] = useState(false);
+  const [imgError, setImgError] = useState<string | null>(null);
+  const [previewStamp, setPreviewStamp] = useState<StampMark | null>(null);
+
+  const triggerStampImagePicker = async () => {
+    setImgError(null);
+    if (Capacitor.isNativePlatform()) {
+      setBusyImg(true);
+      try {
+        const picked = await pickNativeImageForApp({ maxEdge: 320, preserveAlpha: true });
+        if (picked?.cancelled) {
+          return;
+        }
+        if (picked?.picked && picked.dataUrl) {
+          const clean = await sanitizeStampImageToDataUrl(picked.dataUrl);
+          setCustomImgDataUrl(clean);
+          setCustomOpen(true);
+          return;
+        }
+        if (picked?.error) {
+          setImgError(picked.error);
+          setCustomOpen(true);
+          return;
+        }
+      } catch (err) {
+        setImgError(err instanceof Error ? err.message : '读取所选图片失败');
+      } finally {
+        setBusyImg(false);
+      }
+    }
+    imgInputRef.current?.click();
+  };
 
   const handlePickStampImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    setImgError(null);
     setBusyImg(true);
     try {
       const sanitized = await sanitizeStampImageToDataUrl(file);
       setCustomImgDataUrl(sanitized);
       setCustomOpen(true);
-    } catch {
-      // ignore invalid image
+    } catch (err) {
+      setImgError(err instanceof Error ? err.message : '无法解析该图片，请换一张 PNG/JPG/WebP 图片');
+      setCustomOpen(true);
     } finally {
       setBusyImg(false);
     }
@@ -160,7 +197,7 @@ export function CustomStampBar({
               size="xs"
               disabled={busyImg}
               seed={`st-img-pick:${seed}`}
-              onClick={() => imgInputRef.current?.click()}
+              onClick={() => void triggerStampImagePicker()}
             >
               <Icon name="image" size={12} />
               {busyImg ? '处理中…' : '图片盖章'}
@@ -168,6 +205,12 @@ export function CustomStampBar({
           </>
         )}
       </div>
+
+      {imgError && (
+        <p role="alert" className="rounded-xs bg-red/10 px-2.5 py-1.5 font-hand text-xs font-bold text-red">
+          {imgError}
+        </p>
+      )}
 
       {customOpen && (
         <form
@@ -200,7 +243,7 @@ export function CustomStampBar({
                 size="sm"
                 disabled={busyImg}
                 seed={`st-form-img:${seed}`}
-                onClick={() => imgInputRef.current?.click()}
+                onClick={() => void triggerStampImagePicker()}
                 className="h-9"
               >
                 <Icon name="image" size={14} />
@@ -212,13 +255,30 @@ export function CustomStampBar({
           {customImgDataUrl && (
             <div className="flex items-center justify-between gap-2 rounded-xs bg-slip px-2.5 py-1.5 font-hand text-xs">
               <div className="flex items-center gap-2">
-                <img
-                  src={customImgDataUrl}
-                  alt="印章图片预览"
-                  style={{ borderColor: customColor }}
-                  className="size-10 rounded-xs border-2 object-contain p-0.5"
-                />
-                <span className="text-ink-soft">已选印章图案（可直接盖章或搭配文字）</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPreviewStamp({
+                      id: 'draft-preview',
+                      label: customLabel.trim(),
+                      by: '预览',
+                      inkColor: customColor,
+                      imageDataUrl: customImgDataUrl,
+                      seedOffset: 1,
+                      at: Date.now(),
+                    })
+                  }
+                  title="点击放大查看印章图片"
+                  className="cursor-zoom-in rounded-xs transition-transform hover:scale-105"
+                >
+                  <img
+                    src={customImgDataUrl}
+                    alt="印章图片预览"
+                    style={{ borderColor: customColor }}
+                    className="size-10 rounded-xs border-2 object-contain p-0.5"
+                  />
+                </button>
+                <span className="text-ink-soft">已选印章图案（点图可放大预览）</span>
               </div>
               <button
                 type="button"
@@ -285,6 +345,12 @@ export function CustomStampBar({
           </div>
         </form>
       )}
+
+      <StampImagePreviewDialog
+        stamp={previewStamp}
+        onClose={() => setPreviewStamp(null)}
+        onSavedToPresets={() => setSavedStamps(loadSavedCustomStamps())}
+      />
     </div>
   );
 }
