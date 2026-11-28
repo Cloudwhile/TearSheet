@@ -67,6 +67,28 @@ samp {
   overflow-wrap: anywhere;
 }
 
+button,
+[role='button'],
+a,
+summary,
+nav {
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+input,
+textarea,
+[data-block-id],
+[data-block-id] * {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+[data-block-id],
+[data-block-id] * {
+  -webkit-touch-callout: none;
+}
+
 img,
 video {
   max-inline-size: 100%;
@@ -114,14 +136,7 @@ dialog::backdrop {
 }
 
 .ts-tab-panel[data-inactive='true'] {
-  display: none;
-}
-
-@supports (content-visibility: hidden) {
-  .ts-tab-panel[data-inactive='true'] {
-    display: block;
-    content-visibility: hidden;
-  }
+  display: none !important;
 }
 
 .ts-deferred-section {
@@ -139,17 +154,67 @@ dialog::backdrop {
   0% {
     transform: translate3d(0, 0, 0) rotate(0deg);
   }
-  38% {
-    transform: translate3d(1px, 14px, 0) rotate(-0.75deg);
+  20% {
+    transform: translate3d(-2px, 5px, 0) rotate(-0.45deg);
+  }
+  48% {
+    transform: translate3d(5px, 28px, 0) rotate(-2.05deg) scale(1.008);
+  }
+  78% {
+    transform: translate3d(-1px, 5px, 0) rotate(0.28deg);
   }
   100% {
-    transform: translate3d(3px, 34px, 0) rotate(-1.55deg);
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+}
+
+@keyframes ts-tear-stub-recoil {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  34% {
+    opacity: 1;
+    transform: translate3d(0, -4px, 0) rotate(0.75deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -18px, 0) rotate(1.2deg) scale(0.94);
+  }
+}
+
+@keyframes ts-tear-rip-sweep {
+  0% {
+    opacity: 0.95;
+    transform: scaleX(0);
+  }
+  42% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scaleX(1);
   }
 }
 
 .ts-tearing {
-  transform-origin: center top;
-  animation: ts-tear-from-top 0.34s var(--ll-ease-settle) both;
+  transform-origin: 18% top;
+  will-change: transform;
+  backface-visibility: hidden;
+  animation: ts-tear-from-top 0.52s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ts-tear-stub-exit {
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  animation: ts-tear-stub-recoil 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ts-tear-rip-line {
+  transform-origin: left center;
+  will-change: transform, opacity;
+  animation: ts-tear-rip-sweep 0.42s ease-out forwards;
 }
 
 .ts-todo-dragging {
@@ -163,16 +228,24 @@ dialog::backdrop {
   outline: 1.5px dashed var(--ll-marker);
   touch-action: none;
   user-select: none;
+  will-change: transform;
+  backface-visibility: hidden;
 }
 
 :root {
   --ts-spring: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+[data-slot='fastener'],
+[data-slot='tape'] {
+  backface-visibility: hidden;
+  transform: translateZ(0);
+}
+
 .ts-binder-cascade {
   position: relative;
   width: 100%;
-  transition: height 0.48s var(--ts-spring);
+  contain: layout style;
 }
 
 .ts-cascade-card {
@@ -181,6 +254,8 @@ dialog::backdrop {
   top: 0;
   transform-origin: center top;
   contain: layout style;
+  backface-visibility: hidden;
+  will-change: transform;
   transition: transform 0.38s var(--ts-spring);
 }
 
@@ -294,10 +369,28 @@ dialog::backdrop {
   margin-block: 0.75rem;
 }
 
+.ts-markdown .ts-md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 .ts-markdown .ts-md-table {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.84rem;
+}
+
+.ts-markdown .ts-md-th,
+.ts-markdown .ts-md-td {
+  min-width: 5.5rem;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.ts-markdown .ts-md-td a {
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .ts-markdown .ts-md-th {

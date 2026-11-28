@@ -6,6 +6,9 @@ import type {
   ReminderSettings,
   TearSheet,
 } from '@/types/sheet';
+import type { StationeryPersona } from '@/lib/collab/persona';
+import type { VersionReleaseNote } from '@/lib/about/aboutCatalog';
+import type { ApkUpdateProgressPayload } from '@/lib/native/nativeBridge';
 import type { ActiveAlarmAlert } from '@/lib/reminder/deadlineAlarm';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
@@ -37,7 +40,7 @@ const PEEK_FAN_OPEN_EXTRA_PX = 120;
 
 interface MobileBinderWorkspaceProps {
   sheets: TearSheet[];
-  activeSheet: TearSheet;
+  activeSheet: TearSheet | undefined;
   mobileView: MobileTabView;
   settingsSubPage: SettingsSubPage;
   onChangeSettingsSubPage: (sub: SettingsSubPage) => void;
@@ -46,15 +49,20 @@ interface MobileBinderWorkspaceProps {
   statusBanner: string | null;
   activeAlarms: ActiveAlarmAlert[];
   isAlarmRinging?: boolean;
+  persona?: StationeryPersona;
+  onSavePersona?: (next: StationeryPersona) => void;
   aiConfig: AIConfig;
   customWords: string[];
   reminderSettings: ReminderSettings;
   lastAudit: PrivacyAuditSnapshot | null;
+  updateProgress?: ApkUpdateProgressPayload | null;
+  onStartBackgroundUpdate?: (release: VersionReleaseNote) => void;
   onChangeLeadMinutes: (mins: number) => void;
   onSaveReminder: (next: ReminderSettings) => void;
   onSaveAIConfig: (next: AIConfig) => void;
   onSaveCustomWords: (nextWords: string[]) => void;
-  onResetDemoSheets: () => void;
+  onImportBackupSheets: (imported: TearSheet[]) => void;
+  onClearAllSheets: () => void;
   onOpenShareLink: (rawLink: string) => { ok: boolean; error?: string };
   onDismissAlarm: (alarmKey: string) => void;
   onDismissBanner: () => void;
@@ -66,6 +74,7 @@ interface MobileBinderWorkspaceProps {
   onOpenComposer: () => void;
   onOpenCameraIngest: () => void;
   onTriggerTearShare: () => void;
+  onReattachClip?: () => void;
   onTogglePinWidget: () => void;
   onQuickAppendTodoToActive: (text: string) => void;
   onUpdateActiveSheet: (updater: (prev: TearSheet) => TearSheet) => void;
@@ -84,15 +93,20 @@ export function MobileBinderWorkspace({
   statusBanner,
   activeAlarms,
   isAlarmRinging = false,
+  persona,
+  onSavePersona,
   aiConfig,
   customWords,
   reminderSettings,
   lastAudit,
+  updateProgress,
+  onStartBackgroundUpdate,
   onChangeLeadMinutes,
   onSaveReminder,
   onSaveAIConfig,
   onSaveCustomWords,
-  onResetDemoSheets,
+  onImportBackupSheets,
+  onClearAllSheets,
   onOpenShareLink,
   onDismissAlarm,
   onDismissBanner,
@@ -104,6 +118,7 @@ export function MobileBinderWorkspace({
   onOpenComposer,
   onOpenCameraIngest,
   onTriggerTearShare,
+  onReattachClip,
   onTogglePinWidget,
   onQuickAppendTodoToActive,
   onUpdateActiveSheet,
@@ -232,29 +247,7 @@ export function MobileBinderWorkspace({
         </Paper>
       ))}
 
-      {statusBanner && (
-        <Paper
-          stock="sticky-green"
-          rules="none"
-          shadow="slip"
-          tilt={0.18}
-          seed="mobile-status-slip"
-          role="status"
-          className="mb-3 flex items-center justify-between gap-2 px-3.5 py-2 font-hand text-sm text-ink"
-        >
-          <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
-            <Icon name="check" size={14} className="shrink-0 text-green" />
-            <span>{statusBanner}</span>
-          </span>
-          <button
-            type="button"
-            onClick={onDismissBanner}
-            className="shrink-0 cursor-pointer px-1.5 py-0.5 text-xs text-ink-soft hover:text-ink"
-          >
-            收起
-          </button>
-        </Paper>
-      )}
+      {/* statusBanner is rendered as a non-layout-shifting floating toast by StudioPage */}
 
       {visitedViewsRef.current.has('binder') && (
         <div
@@ -403,11 +396,13 @@ export function MobileBinderWorkspace({
               rules="pad"
               edge={{ bottom: 'torn' }}
               shadow="paper"
-              tilt={-0.4}
+              tilt={-0.2}
               seed="empty-binder-filter"
               className="p-8 text-center font-hand text-sm text-ink-soft"
             >
-              该分类下暂无活页
+              {sheets.length === 0
+                ? '还没有便签，点击上方「新待办页」「新备忘录」或底部「智能入纸」开始记录'
+                : '该分类下暂无便签'}
             </Paper>
           ) : (
             <div
@@ -469,69 +464,125 @@ export function MobileBinderWorkspace({
           inert={mobileView !== 'sheet' ? true : undefined}
           className="ts-tab-panel flex min-w-0 flex-1 flex-col gap-2.5"
         >
-          <Paper
-            as="header"
-            stock="paper"
-            rules="none"
-            edge={{ bottom: 'torn' }}
-            shadow="slip"
-            tilt={false}
-            seed="mobile-detail-topbar"
-            className="flex items-center justify-between gap-2 px-3 pt-2 pb-2.5"
-          >
-            <Button
-              type="button"
-              variant={activeSheet.pinnedToWidget ? 'secondary' : 'outline'}
-              size="sm"
-              seed="detail-pin-widget"
-              onClick={onTogglePinWidget}
-              className="min-h-9 px-2.5 text-xs sm:text-sm"
+          {!activeSheet ? (
+            <Paper
+              stock="paper"
+              rules="pad"
+              edge={{ bottom: 'torn' }}
+              shadow="paper"
+              tilt={false}
+              seed="mobile-empty-sheet-stage"
+              className="mt-2 space-y-4 px-5 py-10 text-center font-hand"
             >
-              <Icon name="pin" size={14} />
-              {activeSheet.pinnedToWidget ? '已钉小组件' : '钉到桌面'}
-            </Button>
-
-            <div className="flex items-center gap-1.5">
-              {sheets.length > 1 && (
+              <p className="font-script text-2xl font-bold text-ink">当前还没有便签</p>
+              <p className="text-sm text-ink-soft">新建一张待办清单或随笔备忘录，所有内容自动保存在本机。</p>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  seed="detail-del-sheet"
-                  onClick={onDeleteActiveSheet}
-                  aria-label="删除当前活页"
-                  className="size-9 text-red"
+                  variant="default"
+                  size="default"
+                  seed="empty-new-todo"
+                  onClick={onCreateBlankSheet}
                 >
-                  <Icon name="trash" size={15} />
+                  <Icon name="plus" size={15} />
+                  新建待办页
                 </Button>
-              )}
-
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                seed="detail-tear-btn"
-                onClick={onTriggerTearShare}
-                className="min-h-9 px-3 text-sm"
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="default"
+                  seed="empty-new-memo"
+                  onClick={onCreatePlainMemoSheet}
+                >
+                  <Icon name="book-open" size={15} />
+                  新建备忘录
+                </Button>
+              </div>
+            </Paper>
+          ) : (
+            <>
+              <Paper
+                as="header"
+                stock="paper"
+                rules="none"
+                edge={{ bottom: 'torn' }}
+                shadow="slip"
+                tilt={false}
+                seed="mobile-detail-topbar"
+                className="flex items-center justify-between gap-2 px-3 pt-2 pb-2.5"
               >
-                <Icon name="scissors" size={15} />
-                撕下分享
-              </Button>
-            </div>
-          </Paper>
+                <Button
+                  type="button"
+                  variant={activeSheet.pinnedToWidget ? 'secondary' : 'outline'}
+                  size="sm"
+                  seed="detail-pin-widget"
+                  onClick={onTogglePinWidget}
+                  className="min-h-9 px-2.5 text-xs sm:text-sm"
+                >
+                  <Icon name="pin" size={14} />
+                  {activeSheet.pinnedToWidget ? '已钉小组件' : '钉到桌面'}
+                </Button>
 
-          <SheetCanvas
-            sheet={activeSheet}
-            mode="owner"
-            tearingAnim={tearingAnim}
-            tearResetKey={tearResetKey}
-            leadMinutes={reminderSettings.leadMinutes}
-            onChangeLeadMinutes={onChangeLeadMinutes}
-            onUpdateSheet={onUpdateActiveSheet}
-            onRequestTearShare={onTriggerTearShare}
-            onRequestAddPhoto={onRequestAddPhoto}
-            onUndoableDelete={onUndoableDelete}
-          />
+                <div className="flex items-center gap-1.5">
+                  {Boolean(activeSheet.tornAt || activeSheet.shareMeta) &&
+                    !activeSheet.shareMeta &&
+                    onReattachClip && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        seed="detail-reattach-clip"
+                        onClick={onReattachClip}
+                        className="min-h-9 px-2 text-xs text-ink-soft"
+                      >
+                        夹回板夹
+                      </Button>
+                    )}
+
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    seed="detail-del-sheet"
+                    onClick={onDeleteActiveSheet}
+                    aria-label="删除当前活页"
+                    className="size-9 text-red"
+                  >
+                    <Icon name="trash" size={15} />
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    seed="detail-tear-btn"
+                    onClick={onTriggerTearShare}
+                    className="min-h-9 px-3 text-sm"
+                  >
+                    <Icon
+                      name={activeSheet.tornAt || activeSheet.shareMeta ? 'link' : 'scissors'}
+                      size={15}
+                    />
+                    {activeSheet.tornAt || activeSheet.shareMeta ? '分享便签' : '撕下分享'}
+                  </Button>
+                </div>
+              </Paper>
+
+              <SheetCanvas
+                sheet={activeSheet}
+                mode="owner"
+                ownerPersona={persona}
+                tearingAnim={tearingAnim}
+                tearResetKey={tearResetKey}
+                leadMinutes={reminderSettings.leadMinutes}
+                onChangeLeadMinutes={onChangeLeadMinutes}
+                onUpdateSheet={onUpdateActiveSheet}
+                onRequestTearShare={onTriggerTearShare}
+                onRequestAddPhoto={onRequestAddPhoto}
+                onUndoableDelete={onUndoableDelete}
+              />
+            </>
+          )}
         </div>
       )}
 
@@ -548,6 +599,8 @@ export function MobileBinderWorkspace({
             sheets={sheets}
             currentSheet={activeSheet}
             onJumpToSheet={(sheetId) => onSelectSheet(sheetId, true)}
+            persona={persona}
+            onSavePersona={onSavePersona}
             aiConfig={aiConfig}
             customWords={customWords}
             reminderSettings={reminderSettings}
@@ -555,7 +608,10 @@ export function MobileBinderWorkspace({
             onSaveReminder={onSaveReminder}
             onSaveAIConfig={onSaveAIConfig}
             onSaveCustomWords={onSaveCustomWords}
-            onResetDemoSheets={onResetDemoSheets}
+            onImportBackupSheets={onImportBackupSheets}
+            onClearAllSheets={onClearAllSheets}
+            updateProgress={updateProgress}
+            onStartBackgroundUpdate={onStartBackgroundUpdate}
             onOpenShareLink={onOpenShareLink}
           />
         </div>

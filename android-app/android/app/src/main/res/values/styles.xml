@@ -1,20 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
 
-    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="colorPrimary">@color/colorPrimary</item>
         <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
-        <item name="colorAccent">@color/colorAccent</item>
+        <item name="colorAccent">@color/ll_ink_handle</item>
+        <item name="colorControlActivated">@color/ll_ink_handle</item>
+        <item name="android:colorControlActivated">@color/ll_ink_handle</item>
+        <item name="android:textColorHighlight">@color/ll_hi_selection</item>
+        <item name="android:textSelectHandle">@drawable/ts_text_handle_center</item>
+        <item name="android:textSelectHandleLeft">@drawable/ts_text_handle_left</item>
+        <item name="android:textSelectHandleRight">@drawable/ts_text_handle_right</item>
         <item name="android:statusBarColor">@color/ll_desk_sage</item>
         <item name="android:navigationBarColor">@color/ll_paper_cream</item>
     </style>
 
-    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+    <style name="AppTheme.NoActionBar" parent="AppTheme">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@color/ll_desk_sage</item>
-        <item name="android:statusBarColor">@color/ll_desk_sage</item>
-        <item name="android:navigationBarColor">@color/ll_paper_cream</item>
     </style>
 
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">

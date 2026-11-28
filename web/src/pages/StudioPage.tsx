@@ -20,7 +20,13 @@ import {
   unlockAlarmAudio,
   type ActiveAlarmAlert,
 } from '@/lib/reminder/deadlineAlarm';
-import { createInitialDemoSheets, MESSY_INPUT_SAMPLES } from '@/lib/presets/demoPresets';
+import {
+  getOrCreatePersona,
+  savePersona,
+  type StationeryPersona,
+} from '@/lib/collab/persona';
+import type { VersionReleaseNote } from '@/lib/about/aboutCatalog';
+import { checkRepositoryReleaseUpdate } from '@/lib/about/appUpdater';
 import {
   applyScrubCandidates,
   detectPIICandidates,
@@ -30,12 +36,17 @@ import {
 import { burnMasksIntoWebP, sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
 import { loadAIConfig, saveAIConfig, structureScrubbedInput } from '@/lib/ai/aiClient';
 import {
+  type ApkUpdateProgressPayload,
+  cancelAndroidApkUpdate,
   checkPendingAndroidAlarmAction,
   checkPendingAndroidShare,
+  cleanupAndroidUpdateApks,
   ensureAndroidNotificationPermission,
+  installPendingAndroidUpdateApk,
   pullAndroidWidgetDeltas,
   pushSheetToAndroidWidget,
   runOfflineChineseOCR,
+  startAndroidApkUpdate,
   TearSheetNative,
 } from '@/lib/native/nativeBridge';
 import {
@@ -72,8 +83,13 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { ScrubConfirmBar } from '@/components/privacy/ScrubConfirmBar';
 import { TearShareModal } from '@/components/share/TearShareModal';
+import {
+  AppUpdatePromptModal,
+  FloatingUpdateProgressBar,
+} from '@/components/update/AppUpdateOverlay';
 
-const SHEETS_STORAGE_KEY = 'tearsheet_local_binder_v6';
+const SHEETS_STORAGE_KEY = 'tearsheet_local_binder_v7';
+const LEGACY_SHEETS_STORAGE_KEY = 'tearsheet_local_binder_v6';
 const WORDS_STORAGE_KEY = 'tearsheet_custom_pii_words_v1';
 
 type DesktopStageView = 'sheet' | 'settings';
@@ -83,12 +99,24 @@ function loadSavedSheets(): TearSheet[] {
     const raw = localStorage.getItem(SHEETS_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as TearSheet[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      if (Array.isArray(parsed)) return parsed;
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_SHEETS_STORAGE_KEY);
+    if (legacyRaw) {
+      const legacyParsed = JSON.parse(legacyRaw) as TearSheet[];
+      if (Array.isArray(legacyParsed)) {
+        const userSheetsOnly = legacyParsed.filter(
+          (s) => s && typeof s.id === 'string' && !s.id.startsWith('sheet_demo_'),
+        );
+        localStorage.setItem(SHEETS_STORAGE_KEY, JSON.stringify(userSheetsOnly));
+        localStorage.removeItem(LEGACY_SHEETS_STORAGE_KEY);
+        return userSheetsOnly;
+      }
     }
   } catch {
     // ignore
   }
-  return createInitialDemoSheets();
+  return [];
 }
 
 const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
@@ -130,6 +158,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   const [desktopStage, setDesktopStage] = useState<DesktopStageView>('sheet');
   const [settingsSubPage, setSettingsSubPage] = useState<SettingsSubPage>('hub');
 
+  const [persona, setPersona] = useState<StationeryPersona>(() => getOrCreatePersona());
   const [aiConfig, setAiConfig] = useState<AIConfig>(() => loadAIConfig());
   const [customWords, setCustomWords] = useState<string[]>(() => {
     try {
@@ -151,19 +180,57 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     height: number;
   } | null>(null);
   const [busyStructuring, setBusyStructuring] = useState(false);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+  const [statusToast, setStatusToast] = useState<{ id: number; text: string } | null>(null);
+  const statusBanner = statusToast?.text ?? null;
+  const setStatusBanner = useCallback((next: string | null) => {
+    setStatusToast(next ? { id: Date.now() + Math.random(), text: next } : null);
+  }, []);
 
   // Share Modal
   const [shareOpen, setShareOpen] = useState(false);
   const [tearingAnim, setTearingAnim] = useState(false);
   const [tearResetKey, setTearResetKey] = useState(0);
   const [lastAudit, setLastAudit] = useState<PrivacyAuditSnapshot | null>(null);
-  const [undoDelete, setUndoDelete] = useState<{ sheetId: string; block: Block } | null>(null);
+  const [undoDelete, setUndoDelete] = useState<{
+    id: number;
+    sheetId: string;
+    block: Block;
+  } | null>(null);
   const [reminderSettings, setReminderSettings] = useState<ReminderSettings>(() =>
     loadReminderSettings(),
   );
   const [activeAlarms, setActiveAlarms] = useState<ActiveAlarmAlert[]>([]);
   const [isAlarmRinging, setIsAlarmRinging] = useState(false);
+  const [promptedRelease, setPromptedRelease] = useState<VersionReleaseNote | null>(null);
+  const [updatePromptOpen, setUpdatePromptOpen] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<ApkUpdateProgressPayload | null>(null);
+
+  // Auto-retract transient status toasts, undo delete slips, and terminal APK update notices
+  useEffect(() => {
+    if (!statusToast) return;
+    const timer = setTimeout(() => {
+      setStatusToast(null);
+    }, 3200);
+    return () => clearTimeout(timer);
+  }, [statusToast]);
+
+  useEffect(() => {
+    if (!undoDelete) return;
+    const timer = setTimeout(() => {
+      setUndoDelete(null);
+    }, 4500);
+    return () => clearTimeout(timer);
+  }, [undoDelete]);
+
+  useEffect(() => {
+    const st = updateProgress?.status;
+    if (st !== 'installing' && st !== 'downloaded' && st !== 'error') return;
+    const delayMs = st === 'error' ? 5500 : 4000;
+    const timer = setTimeout(() => {
+      setUpdateProgress(null);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [updateProgress?.status, updateProgress?.message]);
 
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const polaroidFileRef = useRef<HTMLInputElement | null>(null);
@@ -296,11 +363,31 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     setStatusBanner(`已更新隐私保护词（共 ${nextWords.length} 个词条）`);
   }, []);
 
-  const handleResetDemoSheets = useCallback(() => {
-    const fresh = createInitialDemoSheets();
-    setSheets(fresh);
-    setActiveId(fresh[0]?.id ?? '');
-    setStatusBanner('已恢复示例活页便签');
+  const handleImportBackupSheets = useCallback((imported: TearSheet[]) => {
+    setSheets(imported);
+    setActiveId(imported[0]?.id ?? '');
+    setStatusBanner(`已导入恢复 ${imported.length} 张便签`);
+  }, []);
+
+  const handleClearAllSheets = useCallback(() => {
+    setSheets([]);
+    setActiveId('');
+    void pushSheetToAndroidWidget(null, getPublicServerOrigin(), false);
+    setStatusBanner('已清空本地全部便签');
+  }, []);
+
+  const handleStartBackgroundUpdate = useCallback((release: VersionReleaseNote) => {
+    setUpdatePromptOpen(false);
+    if (!release.apkDownloadUrl) return;
+    setUpdateProgress({
+      status: 'downloading',
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: release.apkSizeBytes ?? 0,
+      version: release.version,
+      message: '正在启动后台下载…',
+    });
+    void startAndroidApkUpdate(release.apkDownloadUrl, release.version);
   }, []);
 
   const handleOpenShareLink = useCallback(
@@ -392,7 +479,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     const ws = new WebSocket(
       `${wsBase}/api/v1/relay/${encodeURIComponent(
         shortId,
-      )}/ws?nick=${encodeURIComponent('机主')}&color=${encodeURIComponent('#3b7a4b')}${ownerParam}`,
+      )}/ws?nick=${encodeURIComponent(persona.nickname)}&color=${encodeURIComponent(persona.inkColor)}${ownerParam}`,
     );
 
     ws.onmessage = (ev) => {
@@ -528,6 +615,29 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
 
     let subHandle: { remove: () => Promise<void> } | null = null;
     let alarmSubHandle: { remove: () => Promise<void> } | null = null;
+    let updateSubHandle: { remove: () => Promise<void> } | null = null;
+
+    void cleanupAndroidUpdateApks();
+
+    TearSheetNative.addListener('apkUpdateProgress', (payload) => {
+      setUpdateProgress(payload);
+    })
+      .then((h) => {
+        updateSubHandle = h;
+      })
+      .catch(() => {});
+
+    const autoUpdateTimer = setTimeout(() => {
+      void checkRepositoryReleaseUpdate()
+        .then((res) => {
+          if (res.hasUpdate && res.latestRelease) {
+            setPromptedRelease(res.latestRelease);
+            setUpdatePromptOpen(true);
+          }
+        })
+        .catch(() => {});
+    }, 1200);
+
     TearSheetNative.addListener('alarmNotificationAction', (payload) => {
       applyAlarmAction(payload);
     })
@@ -568,9 +678,11 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     document.addEventListener('visibilitychange', onVis);
 
     return () => {
+      clearTimeout(autoUpdateTimer);
       document.removeEventListener('visibilitychange', onVis);
       void subHandle?.remove();
       void alarmSubHandle?.remove();
+      void updateSubHandle?.remove();
     };
   }, [onOpenCollabShortId]);
 
@@ -728,12 +840,45 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     [activeSheet],
   );
 
+  const handleSavePersona = useCallback(
+    (next: StationeryPersona) => {
+      setPersona(next);
+      savePersona(next);
+      setStatusBanner(`已保存用户名：${next.nickname}`);
+    },
+    [setStatusBanner],
+  );
+
   const triggerTearAndShare = () => {
+    if (!activeSheet) return;
+    if (activeSheet.stock === 'confidential_kraft') {
+      setShareOpen(true);
+      return;
+    }
+    if (activeSheet.tornAt || activeSheet.shareMeta) {
+      setShareOpen(true);
+      return;
+    }
     setTearingAnim(true);
+    setSheets((prev) =>
+      prev.map((s) =>
+        s.id === activeSheet.id ? { ...s, tornAt: Date.now(), updatedAt: Date.now() } : s,
+      ),
+    );
     setTimeout(() => {
       setTearingAnim(false);
       setShareOpen(true);
-    }, 220);
+    }, 480);
+  };
+
+  const reattachActiveSheetClip = () => {
+    if (!activeSheet || activeSheet.shareMeta) return;
+    setSheets((prev) =>
+      prev.map((s) =>
+        s.id === activeSheet.id ? { ...s, tornAt: null, updatedAt: Date.now() } : s,
+      ),
+    );
+    setStatusBanner('已将便签重新夹回活页板夹');
   };
 
   const createBlankSheet = () => {
@@ -741,21 +886,13 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     const blank: TearSheet = {
       id: `sheet_${now.toString(36)}`,
       seed: Math.floor(Math.random() * 899999) + 100000,
-      title: '新待办便签',
-      subtitle: '随手记下要办的事，或点「智能入纸」一键整理文字',
+      title: '',
+      subtitle: '',
       sheetKind: 'checklist',
       stock: 'lined',
-      headerStamp: { label: '待办', tone: 'marker' },
-      stickers: [{ id: 's1', name: 'stubby_wave', anchor: 'top-right' }],
-      blocks: [
-        {
-          id: `b_${now.toString(36)}`,
-          type: 'todo',
-          checked: false,
-          spans: [{ kind: 'text', text: '写下第一件要办的事' }],
-          stamps: [],
-        },
-      ],
+      headerStamp: null,
+      stickers: [],
+      blocks: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -770,24 +907,13 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     const memo: TearSheet = {
       id: `memo_${now.toString(36)}`,
       seed: Math.floor(Math.random() * 899999) + 100000,
-      title: '新随笔备忘录',
-      subtitle: '课堂摘抄、阅读灵感或日常纪要',
+      title: '',
+      subtitle: '',
       sheetKind: 'memo',
       stock: 'lined',
-      headerStamp: { label: '通知', tone: 'blue' },
-      stickers: [{ id: 's1', name: 'coffee', anchor: 'top-right' }],
-      blocks: [
-        {
-          id: `n_${now.toString(36)}`,
-          type: 'note',
-          spans: [
-            {
-              kind: 'text',
-              text: '在这里记录课堂灵感、读书摘抄或会议纪要。',
-            },
-          ],
-        },
-      ],
+      headerStamp: null,
+      stickers: [],
+      blocks: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -798,7 +924,10 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   };
 
   const deleteActiveSheet = () => {
-    if (!activeSheet || sheets.length <= 1) return;
+    if (!activeSheet) return;
+    if (activeSheet.pinnedToWidget) {
+      void pushSheetToAndroidWidget(null, getPublicServerOrigin(), false);
+    }
     const remaining = sheets.filter((s) => s.id !== activeSheet.id);
     setSheets(remaining);
     setActiveId(remaining[0]?.id ?? '');
@@ -839,6 +968,34 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   };
 
   const quickAppendTodoToActive = (text: string) => {
+    if (!activeSheet) {
+      const now = Date.now();
+      const created: TearSheet = {
+        id: `sheet_${now.toString(36)}`,
+        seed: Math.floor(Math.random() * 899999) + 100000,
+        title: '',
+        subtitle: '',
+        sheetKind: 'checklist',
+        stock: 'lined',
+        headerStamp: null,
+        stickers: [],
+        blocks: [
+          {
+            id: `b_${now.toString(36)}`,
+            type: 'todo',
+            checked: false,
+            spans: [{ kind: 'text', text }],
+            stamps: [],
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      };
+      setSheets([created]);
+      setActiveId(created.id);
+      setStatusBanner('已创建新待办页并添加条目');
+      return;
+    }
     updateActiveSheet((prev) => ({
       ...prev,
       updatedAt: Date.now(),
@@ -853,7 +1010,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
         },
       ],
     }));
-    setStatusBanner(`已添加到「${activeSheet?.title.slice(0, 10) ?? '当前便签'}」`);
+    setStatusBanner(`已添加到「${activeSheet.title.trim().slice(0, 10) || '当前便签'}」`);
   };
 
   const openDesktopSettings = (sub: SettingsSubPage = 'hub') => {
@@ -883,7 +1040,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
         className="hidden"
       />
 
-      {activeSheet && !isDesktopViewport && (
+      {!isDesktopViewport && (
         <MobileBinderWorkspace
           sheets={sheets}
           activeSheet={activeSheet}
@@ -895,15 +1052,20 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           statusBanner={statusBanner}
           activeAlarms={activeAlarms}
           isAlarmRinging={isAlarmRinging}
+          persona={persona}
+          onSavePersona={handleSavePersona}
           aiConfig={aiConfig}
           customWords={customWords}
           reminderSettings={reminderSettings}
           lastAudit={lastAudit}
+          updateProgress={updateProgress}
+          onStartBackgroundUpdate={handleStartBackgroundUpdate}
           onChangeLeadMinutes={updateLeadMinutes}
           onSaveReminder={handleSaveReminder}
           onSaveAIConfig={handleSaveAIConfig}
           onSaveCustomWords={handleSaveCustomWords}
-          onResetDemoSheets={handleResetDemoSheets}
+          onImportBackupSheets={handleImportBackupSheets}
+          onClearAllSheets={handleClearAllSheets}
           onOpenShareLink={handleOpenShareLink}
           onDismissAlarm={stopAndDismissAlarm}
           onDismissBanner={() => setStatusBanner(null)}
@@ -918,13 +1080,20 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           onOpenComposer={() => setComposerOpen(true)}
           onOpenCameraIngest={() => composerFileRef.current?.click()}
           onTriggerTearShare={triggerTearAndShare}
+          onReattachClip={reattachActiveSheetClip}
           onTogglePinWidget={togglePinToWidget}
           onQuickAppendTodoToActive={quickAppendTodoToActive}
           onUpdateActiveSheet={updateActiveSheet}
           onRequestAddPhoto={() => polaroidFileRef.current?.click()}
-          onUndoableDelete={(deletedBlock) =>
-            setUndoDelete({ sheetId: activeSheet.id, block: deletedBlock })
-          }
+          onUndoableDelete={(deletedBlock) => {
+            if (activeSheet) {
+              setUndoDelete({
+                id: Date.now() + Math.random(),
+                sheetId: activeSheet.id,
+                block: deletedBlock,
+              });
+            }
+          }}
         />
       )}
 
@@ -966,6 +1135,21 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
               设置
             </Button>
 
+            {activeSheet &&
+              Boolean(activeSheet.tornAt || activeSheet.shareMeta) &&
+              !activeSheet.shareMeta && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  seed="btn-reattach-desktop"
+                  onClick={reattachActiveSheetClip}
+                  className="min-h-10 px-3 text-ink-soft"
+                >
+                  夹回板夹
+                </Button>
+              )}
+
             {activeSheet && (
               <Button
                 type="button"
@@ -975,8 +1159,11 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                 onClick={triggerTearAndShare}
                 className="min-h-10"
               >
-                <Icon name="scissors" size={16} />
-                撕下分享
+                <Icon
+                  name={activeSheet.tornAt || activeSheet.shareMeta ? 'link' : 'scissors'}
+                  size={16}
+                />
+                {activeSheet.tornAt || activeSheet.shareMeta ? '分享便签' : '撕下分享'}
               </Button>
             )}
           </nav>
@@ -1030,32 +1217,6 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
             </Paper>
           </div>
         ))}
-
-        {statusBanner && (
-          <div className="mx-auto mb-4 max-w-2xl">
-            <Paper
-              stock="sticky-green"
-              rules="none"
-              shadow="slip"
-              tilt={0.18}
-              seed="status-slip-lg"
-              role="status"
-              className="flex items-center justify-between gap-2 px-4 py-2 font-hand text-sm font-bold text-ink"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <Icon name="check" size={15} className="text-green" />
-                <span>{statusBanner}</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setStatusBanner(null)}
-                className="cursor-pointer px-1.5 text-xs text-ink-soft hover:text-ink"
-              >
-                收起
-              </button>
-            </Paper>
-          </div>
-        )}
 
         <div className="mx-auto grid max-w-6xl grid-cols-[21.5rem_minmax(0,1fr)] items-start gap-8">
           {/* Desktop Left Binder Pile */}
@@ -1168,30 +1329,46 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                   {activeSheet.pinnedToWidget ? '已钉桌面小组件' : '钉到手机桌面'}
                 </Button>
 
-                {sheets.length > 1 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    seed="del-sheet-lg"
-                    onClick={deleteActiveSheet}
-                    aria-label="删除当前便签"
-                    className="text-red"
-                  >
-                    <Icon name="trash" size={13} />
-                    删除此页
-                  </Button>
-                )}
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  seed="del-sheet-lg"
+                  onClick={deleteActiveSheet}
+                  aria-label="删除当前便签"
+                  className="text-red"
+                >
+                  <Icon name="trash" size={13} />
+                  删除此页
+                </Button>
               </Paper>
             )}
           </aside>
 
           {/* Desktop Right Stage: Active Sheet OR Standalone Settings Page */}
           <main className="min-w-0">
+            {desktopStage === 'sheet' && !activeSheet && (
+              <Paper
+                stock="paper"
+                rules="pad"
+                edge={{ bottom: 'torn' }}
+                shadow="paper"
+                tilt={false}
+                seed="desktop-empty-sheet-stage"
+                className="space-y-4 px-8 py-14 text-center font-hand"
+              >
+                <p className="font-script text-3xl font-bold text-ink">还没有便签</p>
+                <p className="text-sm text-ink-soft">
+                  点击左侧「待办页」「备忘录」或「智能入纸」创建你的第一张便签。
+                </p>
+              </Paper>
+            )}
+
             {activeSheet && desktopStage === 'sheet' && (
               <SheetCanvas
                 sheet={activeSheet}
                 mode="owner"
+                ownerPersona={persona}
                 tearingAnim={tearingAnim}
                 tearResetKey={tearResetKey}
                 leadMinutes={reminderSettings.leadMinutes}
@@ -1200,12 +1377,16 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                 onRequestTearShare={triggerTearAndShare}
                 onRequestAddPhoto={() => polaroidFileRef.current?.click()}
                 onUndoableDelete={(deletedBlock) =>
-                  setUndoDelete({ sheetId: activeSheet.id, block: deletedBlock })
+                  setUndoDelete({
+                    id: Date.now() + Math.random(),
+                    sheetId: activeSheet.id,
+                    block: deletedBlock,
+                  })
                 }
               />
             )}
 
-            {activeSheet && desktopStage === 'settings' && (
+            {desktopStage === 'settings' && (
               <SettingsWorkspace
                 subPage={settingsSubPage}
                 onChangeSubPage={setSettingsSubPage}
@@ -1216,14 +1397,19 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                   setActiveId(sheetId);
                   setDesktopStage('sheet');
                 }}
+                persona={persona}
+                onSavePersona={handleSavePersona}
                 aiConfig={aiConfig}
                 customWords={customWords}
                 reminderSettings={reminderSettings}
                 lastAudit={lastAudit}
+                updateProgress={updateProgress}
+                onStartBackgroundUpdate={handleStartBackgroundUpdate}
                 onSaveReminder={handleSaveReminder}
                 onSaveAIConfig={handleSaveAIConfig}
                 onSaveCustomWords={handleSaveCustomWords}
-                onResetDemoSheets={handleResetDemoSheets}
+                onImportBackupSheets={handleImportBackupSheets}
+                onClearAllSheets={handleClearAllSheets}
                 onOpenShareLink={handleOpenShareLink}
               />
             )}
@@ -1241,39 +1427,38 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           className="mx-auto max-h-[88dvh] max-w-2xl"
         >
           <DrawerHeader className="pb-1.5">
-            <DrawerTitle className="inline-flex items-center gap-1.5">
-              <Icon name="sparkles" size={18} />
-              智能入纸
-            </DrawerTitle>
+            <div className="flex items-center justify-between gap-2">
+              <DrawerTitle className="inline-flex items-center gap-1.5">
+                <Icon name="sparkles" size={18} />
+                智能入纸
+              </DrawerTitle>
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                seed="composer-clear-all"
+                disabled={
+                  busyStructuring ||
+                  (!rawInput && !attachedSanitizedImg && !pendingCandidates)
+                }
+                onClick={() => {
+                  setRawInput('');
+                  setAttachedSanitizedImg(null);
+                  setPendingCandidates(null);
+                }}
+                aria-label="一键清空智能入纸内容"
+                className="min-h-8 px-2.5 text-xs text-red disabled:text-ink-muted/45"
+              >
+                <Icon name="trash" size={13} />
+                清空内容
+              </Button>
+            </div>
             <DrawerDescription className="font-hand text-xs text-ink-soft sm:text-sm">
               粘贴聊天通知、杂乱草稿或添加图片，自动遮住隐私信息并整理成便签
             </DrawerDescription>
           </DrawerHeader>
 
           <div className="space-y-2.5 overflow-y-auto px-4 pb-5">
-            {!pendingCandidates && (
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <span className="shrink-0 font-hand text-xs text-ink-muted">填入示例：</span>
-                {MESSY_INPUT_SAMPLES.map((sample) => (
-                  <Button
-                    key={sample.id}
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    seed={`sample:${sample.id}`}
-                    onClick={() => {
-                      setRawInput(sample.rawText);
-                      setPreferredStock(sample.preferredStock);
-                      setPendingCandidates(null);
-                    }}
-                    className="shrink-0 rounded-full"
-                  >
-                    {sample.title.slice(0, 9)}
-                  </Button>
-                ))}
-              </div>
-            )}
-
             <Textarea
               ruled={!pendingCandidates}
               autoGrow={!pendingCandidates}
@@ -1386,16 +1571,50 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
         </DrawerContent>
       </Drawer>
 
-      {/* Delete Undo Paper Slip Toast */}
+      {/* Unified Floating Auto-Retracting Status Toast (Mobile & Desktop, Zero Layout Shift) */}
+      {statusToast && (
+        <div
+          key={statusToast.id}
+          role="status"
+          aria-live="polite"
+          data-status-toast="true"
+          className="pointer-events-none fixed inset-x-3 top-[max(0.75rem,env(safe-area-inset-top))] z-50 mx-auto max-w-md animate-pop"
+        >
+          <Paper
+            stock="sticky-green"
+            rules="none"
+            shadow="lift"
+            tilt={0.14}
+            seed="floating-status-toast"
+            className="pointer-events-auto flex items-center justify-between gap-2 px-3.5 py-2 font-hand text-sm font-bold text-ink"
+          >
+            <span className="inline-flex min-w-0 flex-1 items-center gap-1.5">
+              <Icon name="check" size={15} className="shrink-0 text-green" />
+              <span className="truncate">{statusToast.text}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setStatusBanner(null)}
+              aria-label="关闭提示"
+              className="shrink-0 cursor-pointer rounded-xs px-1.5 py-0.5 text-xs text-ink-soft hover:bg-black/5 hover:text-ink"
+            >
+              关闭
+            </button>
+          </Paper>
+        </div>
+      )}
+
+      {/* Delete Undo Paper Slip Toast (Auto-retracts after 4.5s) */}
       {undoDelete && (
         <Paper
+          key={undoDelete.id}
           role="status"
           stock="sticky-yellow"
           rules="none"
           shadow="sticky"
           tilt={-0.6}
           seed="undo-slip"
-          className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 px-4 py-2.5 font-hand text-sm font-bold text-ink lg:bottom-6"
+          className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 animate-pop items-center gap-2.5 px-4 py-2.5 font-hand text-sm font-bold text-ink lg:bottom-6"
         >
           <span>
             {undoDelete.block.type === 'polaroid' ? '已删除一张图片' : '已删除一条内容'}
@@ -1419,6 +1638,14 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
             <Icon name="undo-2" size={13} />
             撤回恢复
           </Button>
+          <button
+            type="button"
+            onClick={() => setUndoDelete(null)}
+            aria-label="关闭删除提示"
+            className="cursor-pointer px-1 text-xs text-ink-soft hover:text-ink"
+          >
+            ×
+          </button>
         </Paper>
       )}
 
@@ -1437,11 +1664,26 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
             updateActiveSheet((prev) => ({
               ...prev,
               shareMeta: meta,
+              tornAt: meta ? prev.tornAt ?? Date.now() : prev.tornAt,
               updatedAt: Date.now(),
             }))
           }
         />
       )}
+
+      <AppUpdatePromptModal
+        open={updatePromptOpen}
+        release={promptedRelease}
+        onDismiss={() => setUpdatePromptOpen(false)}
+        onStartBackgroundUpdate={handleStartBackgroundUpdate}
+      />
+
+      <FloatingUpdateProgressBar
+        progress={updateProgress}
+        onCancel={() => void cancelAndroidApkUpdate()}
+        onInstallNow={() => void installPendingAndroidUpdateApk()}
+        onDismiss={() => setUpdateProgress(null)}
+      />
     </Desk>
   );
 }

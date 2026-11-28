@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { HighlightColor, SpanFontSize } from '@/types/sheet';
 import type { SpanStylePatch } from '@/lib/ink/spanRangeStyler';
 import { Paper } from '@/components/ui/paper';
@@ -52,42 +52,72 @@ export function SelectionStyleTooltip({
   onApplyPatch,
   onClose,
 }: SelectionStyleTooltipProps) {
+  const [copied, setCopied] = useState(false);
+
   if (!selection) return null;
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
-  const tooltipW = Math.min(344, vw - 16);
-  const centerX = selection.anchorRect.left + selection.anchorRect.width / 2;
-  const clampedLeft = Math.max(8, Math.min(vw - tooltipW - 8, centerX - tooltipW / 2));
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const isCompactMobile = vw < 640;
+  const tooltipW = Math.min(356, vw - 16);
 
-  const placeBelow = selection.anchorRect.top < 152;
-  const topPx = placeBelow
-    ? Math.min(
-        (typeof window !== 'undefined' ? window.innerHeight : 800) - 148,
-        selection.anchorRect.bottom + 10,
-      )
-    : Math.max(8, selection.anchorRect.top - 134);
+  // On mobile/Android, dock the toolbar away from the selected line (bottom dock, or top dock if
+  // the selected text itself is near the bottom) so neither native selection handles nor OS popups
+  // ever overlap the formatting buttons.
+  let posStyle: React.CSSProperties;
+  if (isCompactMobile) {
+    const nearBottom = selection.anchorRect.bottom > vh - 230;
+    posStyle = {
+      position: 'fixed',
+      left: `${Math.max(8, Math.round((vw - tooltipW) / 2))}px`,
+      ...(nearBottom
+        ? { top: 'max(0.75rem, env(safe-area-inset-top, 0px))' }
+        : { bottom: 'calc(4.9rem + env(safe-area-inset-bottom, 0px))' }),
+      width: `${tooltipW}px`,
+      zIndex: 95,
+    };
+  } else {
+    const centerX = selection.anchorRect.left + selection.anchorRect.width / 2;
+    const clampedLeft = Math.max(8, Math.min(vw - tooltipW - 8, centerX - tooltipW / 2));
+    // Prefer placing BELOW the selected text on desktop too so browser popups above never collide
+    const placeAbove = selection.anchorRect.bottom + 168 > vh && selection.anchorRect.top > 168;
+    const topPx = placeAbove
+      ? Math.max(8, selection.anchorRect.top - 154)
+      : Math.min(vh - 158, selection.anchorRect.bottom + 14);
+    posStyle = {
+      position: 'fixed',
+      left: `${clampedLeft}px`,
+      top: `${topPx}px`,
+      width: `${tooltipW}px`,
+      zIndex: 95,
+    };
+  }
 
-  const keepSelection = (e: React.MouseEvent) => {
-    // Keep text selection alive while clicking formatting buttons (except color inputs)
-    if ((e.target as HTMLElement).tagName !== 'INPUT') {
+  const keepSelectionOnPress = (e: React.PointerEvent | React.MouseEvent) => {
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag !== 'INPUT') {
       e.preventDefault();
     }
+    e.stopPropagation();
+  };
+
+  const handleCopyText = () => {
+    if (!selection.selectedText) return;
+    void navigator.clipboard?.writeText(selection.selectedText).catch(() => {});
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
 
   return (
     <div
       role="toolbar"
-      aria-label={`文字样式修改工具栏（已选：${selection.selectedText.slice(0, 12)}）`}
+      aria-label={`文字样式工具栏（已选：${selection.selectedText.slice(0, 12)}）`}
       data-selection-tooltip="true"
-      onMouseDown={keepSelection}
-      style={{
-        position: 'fixed',
-        left: `${clampedLeft}px`,
-        top: `${topPx}px`,
-        width: `${tooltipW}px`,
-        zIndex: 80,
-      }}
-      className="animate-pop"
+      onPointerDown={keepSelectionOnPress}
+      onMouseDown={keepSelectionOnPress}
+      onClick={(e) => e.stopPropagation()}
+      style={posStyle}
+      className="animate-pop select-none"
     >
       <Paper
         stock="slip"
@@ -95,109 +125,121 @@ export function SelectionStyleTooltip({
         edge={{ bottom: 'torn' }}
         tape="top"
         shadow="lift"
-        tilt={-0.25}
+        tilt={false}
         seed="selection-style-tooltip"
         className="space-y-2 px-3.5 pt-3.5 pb-3.5"
       >
-        {/* Row 1: Style Toggles + Special Marks + Close */}
-        <div className="flex items-center justify-between gap-1 border-b border-dashed border-line-soft pb-1.5">
-          <div className="flex items-center gap-0.5">
+        {/* Selected text excerpt + Copy + Clear + Close */}
+        <div className="flex items-center justify-between gap-1.5 text-xs text-ink-soft">
+          <span className="min-w-0 flex-1 truncate font-hand">
+            已选：<strong className="text-ink">「{selection.selectedText.slice(0, 14)}」</strong>
+          </span>
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              onClick={() => onApplyPatch({ toggleBold: true })}
-              title="加粗"
-              aria-label="加粗选中文字"
-              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55"
+              onClick={handleCopyText}
+              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-xs bg-paper-shade/85 px-2 font-hand text-xs font-bold text-ink active:scale-95"
             >
-              <Icon name="bold" size={16} />
+              <Icon name={copied ? 'check' : 'copy'} size={13} />
+              <span>{copied ? '已复制' : '复制'}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => onApplyPatch({ toggleItalic: true })}
-              title="斜体"
-              aria-label="斜体选中文字"
-              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55"
-            >
-              <Icon name="italic" size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onApplyPatch({ toggleUnderline: true })}
-              title="下划线"
-              aria-label="下划线选中文字"
-              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55"
-            >
-              <Icon name="underline" size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onApplyPatch({ toggleStrikethrough: true })}
-              title="删除线"
-              aria-label="删除线选中文字"
-              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55"
-            >
-              <Icon name="strikethrough" size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onApplyPatch({ toggleCircled: true })}
-              title="手绘红圈重点"
-              aria-label="手绘红圈重点"
-              className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-red hover:bg-hi/55"
-            >
-              <Icon name="circle-dot" size={16} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onApplyPatch({ makeRedacted: true }, true)}
-              title="贴隐私黑胶带遮蔽"
-              aria-label="贴隐私黑胶带"
-              className="inline-flex h-8 cursor-pointer items-center gap-0.5 rounded-xs px-1.5 text-xs font-bold text-ink hover:bg-ink hover:text-paper"
-            >
-              <Icon name="eye-off" size={14} />
-              <span>胶带</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-0.5">
             <button
               type="button"
               onClick={() => onApplyPatch({ clearAll: true })}
               title="清除选中文字样式"
               aria-label="清除文字样式"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-muted hover:bg-paper-shade hover:text-ink"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-muted hover:bg-paper-shade hover:text-ink active:scale-95"
             >
               <Icon name="eraser" size={14} />
             </button>
             <button
               type="button"
               onClick={onClose}
-              title="关闭工具栏"
+              title="完成并关闭工具栏"
               aria-label="关闭样式工具栏"
-              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-muted hover:bg-paper-shade hover:text-ink"
+              className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-muted hover:bg-paper-shade hover:text-ink active:scale-95"
             >
-              <Icon name="x" size={14} />
+              <Icon name="x" size={15} />
             </button>
           </div>
         </div>
 
+        {/* Row 1: Style Toggles + Special Marks */}
+        <div className="flex items-center justify-between gap-1 border-y border-dashed border-line-soft py-1.5">
+          <button
+            type="button"
+            onClick={() => onApplyPatch({ toggleBold: true })}
+            title="加粗"
+            aria-label="加粗选中文字"
+            className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55 active:bg-hi/75"
+          >
+            <Icon name="bold" size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onApplyPatch({ toggleItalic: true })}
+            title="斜体"
+            aria-label="斜体选中文字"
+            className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55 active:bg-hi/75"
+          >
+            <Icon name="italic" size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onApplyPatch({ toggleUnderline: true })}
+            title="下划线"
+            aria-label="下划线选中文字"
+            className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55 active:bg-hi/75"
+          >
+            <Icon name="underline" size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onApplyPatch({ toggleStrikethrough: true })}
+            title="删除线"
+            aria-label="删除线选中文字"
+            className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-xs text-ink hover:bg-hi/55 active:bg-hi/75"
+          >
+            <Icon name="strikethrough" size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onApplyPatch({ toggleCircled: true })}
+            title="手绘红圈重点"
+            aria-label="手绘红圈重点"
+            className="inline-flex min-h-9 min-w-9 cursor-pointer items-center justify-center rounded-xs text-red hover:bg-hi/55 active:bg-hi/75"
+          >
+            <Icon name="circle-dot" size={16} />
+          </button>
+          <button
+            type="button"
+            onClick={() => onApplyPatch({ makeRedacted: true }, true)}
+            title="贴隐私黑胶带遮住"
+            aria-label="贴隐私黑胶带"
+            className="inline-flex min-h-9 cursor-pointer items-center gap-1 rounded-xs bg-ink/8 px-2.5 text-xs font-bold text-ink hover:bg-ink hover:text-paper active:scale-95"
+          >
+            <Icon name="eye-off" size={14} />
+            <span>贴胶带</span>
+          </button>
+        </div>
+
         {/* Row 2: Font Size + Ink Color Swatches & Arbitrary Color Picker */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex items-center rounded-xs bg-paper-shade/70 p-0.5 text-xs">
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="inline-flex shrink-0 items-center rounded-xs bg-paper-shade/70 p-0.5 text-xs">
             {SIZE_OPTIONS.map((sz) => (
               <button
                 key={sz.id}
                 type="button"
                 onClick={() => onApplyPatch({ fontSize: sz.id })}
-                className="cursor-pointer rounded-xs px-1.5 py-0.5 font-hand text-xs font-bold text-ink hover:bg-paper"
+                className="min-h-7 shrink-0 cursor-pointer rounded-xs px-1.5 py-0.5 font-hand text-xs font-bold whitespace-nowrap text-ink hover:bg-paper active:bg-hi/65"
               >
                 {sz.label}
               </button>
             ))}
           </div>
 
-          <div className="flex items-center gap-1" aria-label="文字墨水颜色">
-            <span className="text-[11px] text-ink-muted">字色</span>
+          <div className="flex shrink-0 items-center gap-1" aria-label="文字墨水颜色">
+            <span className="shrink-0 text-[11px] whitespace-nowrap text-ink-muted">字色</span>
             {INK_SWATCHES.map((sw) => (
               <button
                 key={sw.color}
@@ -210,7 +252,7 @@ export function SelectionStyleTooltip({
                 title={sw.label}
                 aria-label={sw.label}
                 style={{ backgroundColor: sw.color }}
-                className="size-4.5 cursor-pointer rounded-full border border-ink/25 transition-transform hover:scale-115"
+                className="size-5 shrink-0 cursor-pointer rounded-full border border-ink/25 transition-transform hover:scale-115 active:scale-95"
               />
             ))}
             <label
@@ -249,7 +291,7 @@ export function SelectionStyleTooltip({
                 title={hi.label}
                 aria-label={hi.label}
                 style={{ backgroundColor: hi.bg }}
-                className="h-4.5 w-5 cursor-pointer rounded-xs ring-1 ring-ink/20 transition-transform hover:scale-110"
+                className="h-5.5 w-6 cursor-pointer rounded-xs ring-1 ring-ink/20 transition-transform hover:scale-110 active:scale-95"
               />
             ))}
             <label

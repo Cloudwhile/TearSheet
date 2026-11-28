@@ -39,6 +39,7 @@ import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 
 import app.tearsheet.memo.alarm.AlarmRingManager;
+import app.tearsheet.memo.update.ApkUpdateManager;
 import app.tearsheet.memo.widget.TearSheetWidgetProvider;
 import app.tearsheet.memo.widget.WidgetSheetStore;
 
@@ -406,5 +407,65 @@ public class TearSheetNativePlugin extends Plugin {
             return;
         }
         call.resolve(item);
+    }
+
+    public static void onApkUpdateProgress(
+        String status,
+        int percent,
+        long downloadedBytes,
+        long totalBytes,
+        String version,
+        String message
+    ) {
+        JSObject payload = new JSObject();
+        payload.put("status", status);
+        payload.put("percent", percent);
+        payload.put("downloadedBytes", downloadedBytes);
+        payload.put("totalBytes", totalBytes);
+        payload.put("version", version != null ? version : "");
+        payload.put("message", message != null ? message : "");
+
+        TearSheetNativePlugin inst = activeInstance;
+        if (inst != null && inst.hasListeners("apkUpdateProgress")) {
+            inst.notifyListeners("apkUpdateProgress", payload);
+        }
+    }
+
+    @PluginMethod
+    public void startApkUpdateDownload(PluginCall call) {
+        String apkUrl = call.getString("apkUrl", "");
+        String version = call.getString("version", "");
+        if (apkUrl == null || apkUrl.trim().isEmpty()) {
+            call.reject("apkUrl is required");
+            return;
+        }
+        ApkUpdateManager.startDownloadAndInstall(getContext(), apkUrl.trim(), version);
+        JSObject res = new JSObject();
+        res.put("started", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void cancelApkUpdateDownload(PluginCall call) {
+        ApkUpdateManager.cancelDownload(getContext());
+        JSObject res = new JSObject();
+        res.put("cancelled", true);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void installPendingUpdateApk(PluginCall call) {
+        boolean launched = ApkUpdateManager.installPendingApk(getContext());
+        JSObject res = new JSObject();
+        res.put("launched", launched);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void cleanupUpdateApks(PluginCall call) {
+        long freedBytes = ApkUpdateManager.cleanupUpdateFiles(getContext());
+        JSObject res = new JSObject();
+        res.put("freedBytes", freedBytes);
+        call.resolve(res);
     }
 }

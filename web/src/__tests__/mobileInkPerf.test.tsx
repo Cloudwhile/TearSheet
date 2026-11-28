@@ -10,8 +10,15 @@ import { Icon } from '@/components/ui/icon';
 import { Sticker } from '@/components/ui/sticker';
 import { Stamp } from '@/components/ui/stamp';
 import { Mascot } from '@/components/ui/mascot';
+import { OPEN_SOURCE_COMPONENTS } from '@/lib/about/aboutCatalog';
+import { adaptReleaseMarkdownForClient } from '@/lib/about/appUpdater';
+import { StudioPage } from '@/pages/StudioPage';
+import { WebSharePortalPage } from '@/pages/WebSharePortalPage';
+import { SheetCanvas } from '@/components/sheet/SheetCanvas';
+import { SettingsWorkspace } from '@/components/settings/SettingsWorkspace';
+import type { TearSheet } from '@/types/sheet';
 
-describe('Android & Mobile Ink Pipeline Performance Optimizations', () => {
+describe('Android & Mobile Ink Pipeline Performance & Production Release Standards', () => {
   it('omits 8192x8192 SVG luminance masks and multiply FBOs when grain is disabled', () => {
     const mobileInk = new Ink('perf-mobile', { tier: 'lo', grain: false });
     mobileInk.stroke(
@@ -81,8 +88,121 @@ describe('Android & Mobile Ink Pipeline Performance Optimizations', () => {
     expect(html1).not.toContain('mask="url(#ll-');
     expect(html1).not.toContain('mix-blend-mode:multiply');
     expect(html1).not.toContain('data-ll-defs');
-    // Deterministic idPrefix across mounts ensures 100% memo cache hit rate
     expect(html1).toContain(html2.replace(/^<div[^>]*>|<\/div>$/g, ''));
+
+    setDefaultInkGrain(true);
+  });
+
+  it('adapts repository GitHub Release markdown cleanly for client display without server SHA256 tables or GHCR/Go noise', () => {
+    const rawGithubBody = [
+      '本次版本优化移动端流畅度。',
+      '',
+      '### 新增功能 (Added)',
+      '- 支持后台下载更新包并自动清理',
+      '',
+      '---',
+      '',
+      '### 升级与部署说明 (Upgrade & Deployment)',
+      '```bash',
+      'docker pull ghcr.io/cloudwhile/tearsheet:0.1.0-alpha.2',
+      '```',
+      '',
+      '### 发行产物与校验摘要 (Artifacts & SHA-256 Checksums)',
+      '| 适用平台 | 发行包文件 | SHA-256 校验值 |',
+      '| :--- | :--- | :--- |',
+      '| Windows x64 | tearsheet-v0.1.0-alpha.2-windows-amd64.zip | `a3714a94888af48aa4ee2581b675c1e362c128d437391403434d066eca8377a0` |',
+      '',
+      '**完整变更对比 (Full Changelog)**：https://github.com/Cloudwhile/TearSheet/compare/v0.1.0-alpha.1...v0.1.0-alpha.2',
+    ].join('\n');
+
+    const adapted = adaptReleaseMarkdownForClient(rawGithubBody);
+    expect(adapted).toContain('### 新增功能');
+    expect(adapted).toContain('支持后台下载更新包并自动清理');
+    expect(adapted).not.toContain('(Added)');
+    expect(adapted).not.toContain('docker pull');
+    expect(adapted).not.toContain('windows-amd64.zip');
+    expect(adapted).not.toContain('a3714a94888af48aa4ee2581b675c1e362c128d437391403434d066eca8377a0');
+    expect(adapted).not.toContain('Full Changelog');
+
+    // Client OSS catalog must not contain Go backend dependencies
+    expect(OPEN_SOURCE_COMPONENTS.some((c) => c.name.includes('pgx') || c.name.includes('chi'))).toBe(false);
+  });
+
+  it('ships zero pre-filled demo sheets on fresh install for both StudioPage and WebSharePortalPage', () => {
+    localStorage.clear();
+    const studioHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <StudioPage />
+      </InkProvider>,
+    );
+    expect(studioHtml).toContain('还没有便签');
+    expect(studioHtml).not.toContain('302 宿舍周五火锅采买单');
+    expect(studioHtml).not.toContain('实验室维护手记');
+
+    const webHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <WebSharePortalPage onOpenCollabShortId={() => {}} />
+      </InkProvider>,
+    );
+    expect(webHtml).toContain('生成分享链接');
+    expect(webHtml).not.toContain('302 宿舍周五火锅采买单');
+    expect(webHtml).not.toContain('打开我的落纸活页本');
+
+    // Clipped sheet shows binder-clip & pull perforation; torn sheet removes binder-clip and pull zone cleanly
+    const baseSheet: TearSheet = {
+      id: 's_tear_test',
+      seed: 202611,
+      title: '测试撕纸',
+      stock: 'lined',
+      headerStamp: null,
+      blocks: [],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const clippedHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <SheetCanvas sheet={baseSheet} mode="owner" onRequestTearShare={() => {}} />
+      </InkProvider>,
+    );
+    expect(clippedHtml).toContain('data-kind="binder-clip"');
+    expect(clippedHtml).toContain('下拉撕下');
+
+    const tornHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <SheetCanvas
+          sheet={{ ...baseSheet, tornAt: 1700000000000 }}
+          mode="owner"
+          onRequestTearShare={() => {}}
+        />
+      </InkProvider>,
+    );
+    expect(tornHtml).not.toContain('data-kind="binder-clip"');
+    expect(tornHtml).not.toContain('下拉撕下');
+
+    // SettingsWorkspace exposes username/persona configuration entry
+    const settingsHubHtml = renderToStaticMarkup(
+      <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+        <SettingsWorkspace
+          subPage="hub"
+          onChangeSubPage={() => {}}
+          onBackToWorkspace={() => {}}
+          sheets={[]}
+          onJumpToSheet={() => {}}
+          persona={{ clientId: 'c1', nickname: '松针·白鹭', inkColor: '#3b7a4b' }}
+          aiConfig={{ mode: 'hybrid', customBaseUrl: '', customApiKey: '', customModel: '' }}
+          customWords={[]}
+          reminderSettings={{ enabled: true, leadMinutes: 15 }}
+          lastAudit={null}
+          onSaveReminder={() => {}}
+          onSaveAIConfig={() => {}}
+          onSaveCustomWords={() => {}}
+          onImportBackupSheets={() => {}}
+          onClearAllSheets={() => {}}
+        />
+      </InkProvider>,
+    );
+    expect(settingsHubHtml).toContain('个人署名与墨水');
+    expect(settingsHubHtml).toContain('松针·白鹭');
 
     setDefaultInkGrain(true);
   });

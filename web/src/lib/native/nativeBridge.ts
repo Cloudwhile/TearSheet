@@ -35,6 +35,21 @@ export interface AlarmNotificationActionPayload {
   sheetId?: string;
 }
 
+export interface ApkUpdateProgressPayload {
+  status:
+    | 'downloading'
+    | 'downloaded'
+    | 'awaiting_permission'
+    | 'installing'
+    | 'cancelled'
+    | 'error';
+  percent: number;
+  downloadedBytes: number;
+  totalBytes: number;
+  version: string;
+  message: string;
+}
+
 export interface TearSheetNativePluginContract {
   consumePendingShare(): Promise<IncomingSharePayload>;
   recognizeTextOffline(options: { imageDataUrl: string }): Promise<OfflineOCRResult>;
@@ -59,6 +74,13 @@ export interface TearSheetNativePluginContract {
   }): Promise<{ posted: boolean; notificationsEnabled: boolean }>;
   stopAlarmNotification(): Promise<{ stopped: boolean }>;
   consumePendingAlarmAction(): Promise<AlarmNotificationActionPayload>;
+  startApkUpdateDownload(options: {
+    apkUrl: string;
+    version?: string;
+  }): Promise<{ started: boolean }>;
+  cancelApkUpdateDownload(): Promise<{ cancelled: boolean }>;
+  installPendingUpdateApk(): Promise<{ launched: boolean }>;
+  cleanupUpdateApks(): Promise<{ freedBytes: number }>;
   addListener(
     eventName: 'shareIntentReceived',
     listenerFunc: (payload: IncomingSharePayload) => void,
@@ -66,6 +88,10 @@ export interface TearSheetNativePluginContract {
   addListener(
     eventName: 'alarmNotificationAction',
     listenerFunc: (payload: AlarmNotificationActionPayload) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'apkUpdateProgress',
+    listenerFunc: (payload: ApkUpdateProgressPayload) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -213,5 +239,44 @@ export async function checkPendingAndroidAlarmAction(): Promise<AlarmNotificatio
     return res?.hasAction ? res : null;
   } catch {
     return null;
+  }
+}
+
+export async function startAndroidApkUpdate(apkUrl: string, version: string): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await TearSheetNative.startApkUpdateDownload({ apkUrl, version });
+    return Boolean(res?.started);
+  } catch {
+    return false;
+  }
+}
+
+export async function cancelAndroidApkUpdate(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await TearSheetNative.cancelApkUpdateDownload();
+  } catch {
+    // ignore
+  }
+}
+
+export async function installPendingAndroidUpdateApk(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await TearSheetNative.installPendingUpdateApk();
+    return Boolean(res?.launched);
+  } catch {
+    return false;
+  }
+}
+
+export async function cleanupAndroidUpdateApks(): Promise<number> {
+  if (!Capacitor.isNativePlatform()) return 0;
+  try {
+    const res = await TearSheetNative.cleanupUpdateApks();
+    return Number(res?.freedBytes ?? 0);
+  } catch {
+    return 0;
   }
 }

@@ -92,6 +92,12 @@ export function TearShareModal({
     }
   }, [open]);
 
+  useEffect(() => {
+    if (!errorMsg) return;
+    const timer = setTimeout(() => setErrorMsg(null), 4500);
+    return () => clearTimeout(timer);
+  }, [errorMsg]);
+
   const { textBlockCount, imageBlockCount } = useMemo(() => {
     let txt = 0;
     let img = 0;

@@ -22,7 +22,8 @@ import {
 import { buildPittedTopTearSvgPath } from '@/components/sheet/TopClipTearEdge';
 import { computeBinderSheetScatter } from '@/components/sheet/BinderSheetItem';
 import { renderMarkdownToSanitizedHtml } from '@/components/common/PaperMarkdown';
-import { compareSemver } from '@/lib/about/aboutCatalog';
+import { compareSemver, OPEN_SOURCE_COMPONENTS } from '@/lib/about/aboutCatalog';
+import { adaptReleaseMarkdownForClient } from '@/lib/about/appUpdater';
 import { formatRemainingRelayDuration, resolveRelayAssetUrl } from '@/lib/relay/relayClient';
 import { loadAIConfig, structureScrubbedInput } from '@/lib/ai/aiClient';
 import { normalizeServerOrigin, parseRelayShareLink } from '@/lib/native/backendOrigin';
@@ -227,7 +228,7 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     expect(html).toContain('<h3');
     expect(html).toContain('<strong>关于页</strong>');
     expect(html).toContain('<code class="ts-md-inline-code">Markdown</code>');
-    expect(html).toContain('<table class="ts-md-table">');
+    expect(html).toContain('<div class="ts-md-table-wrap"><table class="ts-md-table">');
     expect(html).toContain('href="https://github.com/Cloudwhile/TearSheet"');
     expect(html).not.toContain('javascript:');
     expect(html).not.toContain('<script');
@@ -239,6 +240,43 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     expect(compareSemver('v0.1.0', '0.1.0-alpha.1')).toBe(1);
     expect(compareSemver('v0.1.0-alpha.2', '0.1.0-alpha.1')).toBe(1);
     expect(compareSemver('v0.1.0-alpha.1', '0.1.0-alpha.1')).toBe(0);
+
+    // Client release notes adapter strips server GHCR/Docker & 64-hex SHA256 tables while keeping user changes
+    const rawGitHubRelease = [
+      '### 性能优化 (Performance)',
+      '- **移动端流畅度大幅提升**：重写高频渲染路径。',
+      '',
+      '### 问题修复 (Fixed)',
+      '- **到期闹铃挂载通知栏**：随时点击停止响铃。',
+      '',
+      '### 升级与部署 (Upgrade & Deployment)',
+      '```bash',
+      'docker pull ghcr.io/cloudwhile/tearsheet:0.1.0-alpha.2',
+      '```',
+      '',
+      '### 发行产物与校验摘要 (Artifacts & SHA-256 Checksums)',
+      '| 平台 | 文件 | SHA-256 |',
+      '| :--- | :--- | :--- |',
+      '| Windows x64 | [tearsheet-v0.1.0-alpha.2-windows-amd64.zip](https://example.com/a.zip) | `a3714a94888af48aa4ee2581b675c1e362c128d4370000000000000000000000` |',
+      '',
+      '**完整变更对比 (Full Changelog)**: https://github.com/Cloudwhile/TearSheet/compare/v0.1.0-alpha.1...v0.1.0-alpha.2',
+    ].join('\n');
+
+    const adapted = adaptReleaseMarkdownForClient(rawGitHubRelease);
+    expect(adapted).toContain('### 性能优化');
+    expect(adapted).toContain('移动端流畅度大幅提升');
+    expect(adapted).toContain('### 问题修复');
+    expect(adapted).not.toContain('docker pull');
+    expect(adapted).not.toContain('ghcr.io');
+    expect(adapted).not.toContain('windows-amd64.zip');
+    expect(adapted).not.toContain('a3714a94888af48aa4ee2581b675c1e362c128d437');
+    expect(adapted).not.toContain('Full Changelog');
+
+    // Client OSS catalog never exposes server-only Go/GHCR entries
+    const serializedOss = JSON.stringify(OPEN_SOURCE_COMPONENTS);
+    expect(serializedOss).not.toContain('go-backend-deps');
+    expect(serializedOss).not.toContain('pgx');
+    expect(serializedOss).not.toContain('GHCR');
   });
 
   it('formats Relay countdowns accurately and migrates legacy AI routing away from server proxy', () => {

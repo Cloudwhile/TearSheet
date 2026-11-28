@@ -3,6 +3,7 @@ import { Capacitor } from '@capacitor/core';
 import { InkProvider } from '@/lib/ink/react';
 import { StudioPage } from '@/pages/StudioPage';
 import { CollabSheetPage } from '@/pages/CollabSheetPage';
+import { WebSharePortalPage } from '@/pages/WebSharePortalPage';
 
 const MOBILE_PERF_QUERY = '(pointer: coarse), (max-width: 1023px)';
 
@@ -40,8 +41,16 @@ export function App() {
     return () => mql.removeEventListener('change', onChange);
   }, []);
 
+  const isNativeApp = Capacitor.isNativePlatform();
   const routeShortId = parseCollabShortId(pathname);
   const activeShortId = inAppShortId ?? routeShortId;
+
+  const navigateWebPath = (nextPath: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+      setPathname(nextPath);
+    }
+  };
 
   return (
     <InkProvider
@@ -53,10 +62,24 @@ export function App() {
       {activeShortId ? (
         <CollabSheetPage
           shortId={activeShortId}
-          onBackToLocalBinder={inAppShortId ? () => setInAppShortId(null) : undefined}
+          onBackToLocalBinder={
+            isNativeApp && inAppShortId ? () => setInAppShortId(null) : undefined
+          }
+          onNavigatePublish={
+            !isNativeApp
+              ? () => {
+                  setInAppShortId(null);
+                  navigateWebPath('/');
+                }
+              : undefined
+          }
         />
-      ) : (
+      ) : isNativeApp ? (
         <StudioPage onOpenCollabShortId={(sid) => setInAppShortId(sid)} />
+      ) : (
+        <WebSharePortalPage
+          onOpenCollabShortId={(sid) => navigateWebPath(`/s/${encodeURIComponent(sid)}`)}
+        />
       )}
     </InkProvider>
   );

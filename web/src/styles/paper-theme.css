@@ -208,10 +208,10 @@
   --ll-line: var(--ll-pencil-mark);
   --ll-line-soft: color-mix(in srgb, var(--ll-pencil-mark) 55%, transparent);
   --ll-link: var(--ll-ink-you);
-  --ll-input-ink: var(--ll-ink-you);
-  --ll-caret: var(--ll-ink-you);
+  --ll-input-ink: var(--ll-ink);
+  --ll-caret: #b85233;
   --ll-placeholder: var(--ll-pencil-text);
-  --ll-hi-select: color-mix(in srgb, var(--ll-hi) 62%, transparent);
+  --ll-hi-select: rgb(248 220 76 / 0.46);
   --ll-selection-text: var(--ll-ink);
   --ll-riso: var(--ll-marker);
   --ll-stamp-fill: color-mix(in srgb, var(--ll-marker) 50%, transparent);
@@ -348,10 +348,10 @@
   --ll-line: var(--ll-pencil-mark);
   --ll-line-soft: color-mix(in srgb, var(--ll-pencil-mark) 55%, transparent);
   --ll-link: var(--ll-ink-you);
-  --ll-input-ink: var(--ll-ink-you);
-  --ll-caret: var(--ll-ink-you);
+  --ll-input-ink: var(--ll-ink);
+  --ll-caret: #b85233;
   --ll-placeholder: var(--ll-pencil-text);
-  --ll-hi-select: color-mix(in srgb, var(--ll-hi) 62%, transparent);
+  --ll-hi-select: rgb(248 220 76 / 0.46);
   --ll-selection-text: var(--ll-ink);
   --ll-riso: var(--ll-marker);
   --ll-stamp-fill: color-mix(in srgb, var(--ll-marker) 50%, transparent);

@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef } from 'react';
 
 const ALLOWED_ELEMENTS = [
+  'div',
   'h3',
   'h4',
   'h5',
@@ -189,7 +190,7 @@ export function compileMarkdownToHtml(markdown: string): string {
         })
         .join('');
       out.push(
-        `<table class="ts-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trsHtml}</tbody></table>`,
+        `<div class="ts-md-table-wrap"><table class="ts-md-table"><thead><tr>${thHtml}</tr></thead><tbody>${trsHtml}</tbody></table></div>`,
       );
       continue;
     }

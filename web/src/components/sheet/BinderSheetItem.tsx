@@ -98,6 +98,8 @@ export function BinderSheetItem({
     .slice(0, 2);
   const stickerName = sheet.stickers?.[0]?.name ?? 'stubby_wave';
   const isKraft = sheet.stock === 'confidential_kraft';
+  const displayTitle =
+    sheet.title.trim() || (sheet.sheetKind === 'memo' ? '无标题备忘录' : '无标题待办');
   const showTopBinderClip =
     !sheet.shareMeta && (isFrontMost || (variant === 'shelf' && isActive));
 
@@ -135,7 +137,7 @@ export function BinderSheetItem({
               variant === 'cascade' ? 'text-[1.18rem]' : 'text-[1.14rem]'
             } ${isPeeking || (variant === 'shelf' && isActive) ? 'bg-hi/65 px-1' : ''}`}
           >
-            {sheet.title}
+            {displayTitle}
           </span>
         </div>
 
@@ -172,6 +174,9 @@ export function BinderSheetItem({
 
       <div className="relative z-10 flex items-end justify-between gap-2 pt-1">
         <div className="min-w-0 flex-1 space-y-1">
+          {previewRows.length === 0 && (
+            <div className="font-hand text-[13.5px] text-pencil-text">暂无条目，点击开始记录</div>
+          )}
           {previewRows.map((row) => (
             <div key={row.id} className="flex min-w-0 items-center gap-1.5">
               {row.type === 'todo' ? (
@@ -227,9 +232,9 @@ export function BinderSheetItem({
         aria-label={
           variant === 'cascade'
             ? isPeeking
-              ? `打开活页：${sheet.title}`
-              : `预览活页：${sheet.title}`
-            : `切换到活页：${sheet.title}`
+              ? `打开活页：${displayTitle}`
+              : `预览活页：${displayTitle}`
+            : `切换到活页：${displayTitle}`
         }
         onClick={onActivate}
         className="absolute inset-0 z-20 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus"

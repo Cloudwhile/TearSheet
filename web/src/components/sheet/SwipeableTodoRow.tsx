@@ -22,9 +22,10 @@ interface SwipeableTodoRowProps {
   isDragging?: boolean;
   anyDragging?: boolean;
   dragTranslateY?: number;
+  shiftTranslateY?: number;
   showDropLineAbove?: boolean;
   showDropLineBelow?: boolean;
-  onStartDragReorder?: (blockId: string, pointerId: number, clientY: number) => void;
+  onStartDragReorder?: (blockId: string, pointerType: string, clientY: number) => void;
   onToggle: (checked: boolean) => void;
   onChangeDueAt?: (nextDueAt: number | null) => void;
   onDelete?: () => void;
@@ -39,7 +40,7 @@ interface SwipeableTodoRowProps {
   ) => void;
 }
 
-export function SwipeableTodoRow({
+const SwipeableTodoRowImpl = function SwipeableTodoRow({
   block,
   seed,
   editable,
@@ -49,6 +50,7 @@ export function SwipeableTodoRow({
   isDragging = false,
   anyDragging = false,
   dragTranslateY = 0,
+  shiftTranslateY = 0,
   showDropLineAbove = false,
   showDropLineBelow = false,
   onStartDragReorder,
@@ -60,7 +62,7 @@ export function SwipeableTodoRow({
   onInputTextSelect,
 }: SwipeableTodoRowProps) {
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pressOriginRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const pressOriginRef = useRef<{ pointerId: number; pointerType: string; x: number; y: number } | null>(null);
   const swipeStateRef = useRef<{
     pointerId: number;
     startX: number;
@@ -157,33 +159,37 @@ export function SwipeableTodoRow({
 
     cancelLongPress();
     const pid = e.pointerId;
+    const pType = e.pointerType || 'touch';
     const startX = e.clientX;
     const startY = e.clientY;
-    pressOriginRef.current = { pointerId: pid, x: startX, y: startY };
+    pressOriginRef.current = { pointerId: pid, pointerType: pType, x: startX, y: startY };
 
     if (immediate) {
       e.preventDefault();
-      onStartDragReorder(block.id, pid, startY);
+      e.stopPropagation();
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(14);
+      }
+      onStartDragReorder(block.id, pType, startY);
       return;
     }
 
     longPressTimerRef.current = setTimeout(() => {
       longPressTimerRef.current = null;
       if (!pressOriginRef.current) return;
-      // Only trigger drag if user didn't start selecting text during the hold
       const activeSel = window.getSelection();
       if (activeSel && !activeSel.isCollapsed) return;
       if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
         navigator.vibrate(18);
       }
-      onStartDragReorder(block.id, pid, startY);
-    }, 300);
+      onStartDragReorder(block.id, pType, startY);
+    }, 260);
   };
 
   const handleRowPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const origin = pressOriginRef.current;
     if (!origin || origin.pointerId !== e.pointerId) return;
-    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 8) {
+    if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) {
       cancelLongPress();
     }
   };
@@ -214,15 +220,23 @@ export function SwipeableTodoRow({
     return { sp, start, end };
   });
 
+  const itemStyle: React.CSSProperties | undefined = isDragging
+    ? { transform: `translate3d(0, ${dragTranslateY}px, 0) scale(1.02) rotate(-0.4deg)` }
+    : shiftTranslateY !== 0
+      ? { transform: `translate3d(0, ${shiftTranslateY}px, 0)` }
+      : undefined;
+
   return (
     <li
       data-todo-row-id={block.id}
-      style={
+      style={itemStyle}
+      className={`SwipeableList-item ${
         isDragging
-          ? { transform: `translate3d(0, ${dragTranslateY}px, 0) scale(1.02) rotate(-0.4deg)` }
-          : undefined
-      }
-      className={`SwipeableList-item ${isDragging ? 'ts-todo-dragging' : ''}`}
+          ? 'ts-todo-dragging select-none'
+          : anyDragging
+            ? 'select-none transition-transform duration-150 ease-out'
+            : ''
+      }`}
     >
       {showDropLineAbove && (
         <div
@@ -270,9 +284,10 @@ export function SwipeableTodoRow({
                 aria-label={`长按或按住拖动排序：${plainSummary}`}
                 title="长按整行或按住此处上下拖动到任意位置"
                 onPointerDown={(e) => handleRowPointerDown(e as unknown as React.PointerEvent<HTMLDivElement>, true)}
-                className="mt-2.5 inline-flex size-6 shrink-0 cursor-grab items-center justify-center rounded-xs text-pencil-mark/75 hover:text-ink active:cursor-grabbing"
+                onContextMenu={(e) => e.preventDefault()}
+                className="mt-1.5 inline-flex min-h-9 w-7 shrink-0 touch-none select-none cursor-grab items-center justify-center rounded-xs text-pencil-mark/80 hover:text-ink active:cursor-grabbing"
               >
-                <Icon name="grip-vertical" size={15} seed={`grip:${seed}`} />
+                <Icon name="grip-vertical" size={16} seed={`grip:${seed}`} />
               </button>
             )}
 
@@ -479,4 +494,6 @@ export function SwipeableTodoRow({
       )}
     </li>
   );
-}
+};
+
+export const SwipeableTodoRow = React.memo(SwipeableTodoRowImpl);

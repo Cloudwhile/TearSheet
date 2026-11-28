@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { QRCodeCanvas } from 'qrcode.react';
 import type { PenPresence, ShareOp, TearSheet, WSOutboundEvent } from '@/types/sheet';
 import {
   getOrCreatePersona,
@@ -8,6 +9,7 @@ import {
   type StationeryPersona,
 } from '@/lib/collab/persona';
 import { TearSheetLogoMark } from '@/components/common/TearSheetLogo';
+import { NativeModalDialog } from '@/components/ui/NativeModalDialog';
 import { Desk } from '@/components/ui/desk';
 import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
@@ -23,12 +25,42 @@ import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
 import { getApiBaseUrl, getPublicServerOrigin } from '@/lib/native/backendOrigin';
 import { formatRemainingRelayDuration } from '@/lib/relay/relayClient';
 
+const UNLOCKED_PWDS_STORAGE_KEY = 'tearsheet_unlocked_share_pwds_v1';
+
+function loadSavedUnlockedPwd(shortId: string): string {
+  try {
+    const raw = localStorage.getItem(UNLOCKED_PWDS_STORAGE_KEY);
+    if (!raw) return '';
+    const map = JSON.parse(raw) as Record<string, { pwd: string; savedAt: number }>;
+    return map?.[shortId]?.pwd ?? '';
+  } catch {
+    return '';
+  }
+}
+
+function saveUnlockedPwd(shortId: string, pwd: string): void {
+  if (!pwd) return;
+  try {
+    const raw = localStorage.getItem(UNLOCKED_PWDS_STORAGE_KEY);
+    const map = raw ? (JSON.parse(raw) as Record<string, { pwd: string; savedAt: number }>) : {};
+    map[shortId] = { pwd, savedAt: Date.now() };
+    localStorage.setItem(UNLOCKED_PWDS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
 interface CollabSheetPageProps {
   shortId: string;
   onBackToLocalBinder?: () => void;
+  onNavigatePublish?: () => void;
 }
 
-export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPageProps) {
+export function CollabSheetPage({
+  shortId,
+  onBackToLocalBinder,
+  onNavigatePublish,
+}: CollabSheetPageProps) {
   const pwdInputId = useId();
   const [persona, setPersona] = useState<StationeryPersona>(() => getOrCreatePersona());
   const [editingNick, setEditingNick] = useState(false);
@@ -53,6 +85,8 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
   const [showPwd, setShowPwd] = useState(false);
   const [pwdError, setPwdError] = useState<string | null>(null);
   const [unlocking, setUnlocking] = useState(false);
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const [copiedForward, setCopiedForward] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -89,6 +123,9 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
         setNeedsPassword(false);
         setPwdError(null);
         setUnlockedPassword(pwdToTry);
+        if (pwdToTry) {
+          saveUnlockedPwd(shortId, pwdToTry);
+        }
         setLoading(false);
         return true;
       } catch {
@@ -104,11 +141,12 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
     setLoading(true);
     setRevokedOrMissing(null);
     setNeedsPassword(false);
-    setUnlockedPassword('');
+    const cachedPwd = loadSavedUnlockedPwd(shortId);
+    setUnlockedPassword(cachedPwd);
     setPasswordDraft('');
     setPwdError(null);
-    void fetchRelaySnapshot('', false);
-  }, [fetchRelaySnapshot]);
+    void fetchRelaySnapshot(cachedPwd, false);
+  }, [fetchRelaySnapshot, shortId]);
 
   const handleUnlockSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -312,11 +350,12 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
   };
 
   const penCount = Math.max(1, onlinePens.length);
+  const shareFullUrl = `${getPublicServerOrigin()}/s/${encodeURIComponent(shortId)}`;
 
   return (
     <Desk
       as="div"
-      objects={['pencil', 'clips', 'coffee']}
+      objects={false}
       seed={`collab:${shortId}`}
       className="min-h-dvh px-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-16 sm:px-6"
     >
@@ -346,9 +385,9 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
               返回活页夹
             </Button>
           ) : (
-            <a href="/" aria-label="返回落纸首页" className="shrink-0">
+            <span className="shrink-0">
               <TearSheetLogoMark size={34} />
-            </a>
+            </span>
           )}
           <span
             style={{ backgroundColor: persona.inkColor }}
@@ -402,17 +441,30 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
           )}
 
           {sheet && !needsPassword && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              seed={`dl:${shortId}`}
-              onClick={handleDownloadSnapshot}
-              className="min-h-9"
-            >
-              <Icon name="download" size={14} />
-              存长图
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                seed={`fwd:${shortId}`}
+                onClick={() => setForwardOpen(true)}
+                className="min-h-9"
+              >
+                <Icon name="link" size={14} />
+                转发分享
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                seed={`dl:${shortId}`}
+                onClick={handleDownloadSnapshot}
+                className="min-h-9"
+              >
+                <Icon name="download" size={14} />
+                存长图
+              </Button>
+            </>
           )}
         </div>
       </Paper>
@@ -535,14 +587,18 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
                 <Icon name="arrow-left" size={16} />
                 返回我的活页夹
               </Button>
-            ) : (
-              <Button asChild variant="default" size="lg" seed="go-home">
-                <a href="/">
-                  <Icon name="sparkles" size={16} />
-                  打开我的落纸活页本
-                </a>
+            ) : onNavigatePublish ? (
+              <Button
+                type="button"
+                variant="default"
+                size="lg"
+                seed="go-publish-new"
+                onClick={onNavigatePublish}
+              >
+                <Icon name="scissors" size={16} />
+                发布新的分享链接
               </Button>
-            )}
+            ) : null}
           </Paper>
         ) : (
           <StampSurface max={8} className="mx-auto max-w-2xl overflow-x-clip">
@@ -681,17 +737,69 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
                   onClick={onBackToLocalBinder}
                   className="cursor-pointer font-bold text-ink underline"
                 >
-                  ← 返回我的落纸活页本
+                  ← 返回活页夹
                 </button>
-              ) : (
-                <a href="/" className="font-bold text-ink underline">
-                  打开我的落纸活页本 →
-                </a>
-              )}
+              ) : onNavigatePublish ? (
+                <button
+                  type="button"
+                  onClick={onNavigatePublish}
+                  className="cursor-pointer font-bold text-ink underline"
+                >
+                  + 发布新的分享链接
+                </button>
+              ) : null}
             </div>
           </StampSurface>
         )}
       </main>
+
+      <NativeModalDialog
+        open={forwardOpen}
+        onClose={() => setForwardOpen(false)}
+        title="转发这张协作单"
+        subtitle="复制链接或让好友扫码即可一起实时勾选、盖章"
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4 font-hand text-sm">
+          <div className="flex justify-center">
+            <Paper
+              stock="photo"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              className="inline-flex flex-col items-center gap-1.5 p-3"
+            >
+              <QRCodeCanvas value={shareFullUrl} size={136} level="M" />
+              <span className="text-xs text-ink-muted">扫码直接打开本页</span>
+            </Paper>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <Input
+              type="text"
+              readOnly
+              seed="collab-forward-url"
+              value={shareFullUrl}
+              aria-label="当前协作分享链接"
+              className="flex-1 font-mono text-xs"
+            />
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              seed="collab-forward-copy"
+              onClick={() => {
+                void navigator.clipboard?.writeText(shareFullUrl).catch(() => {});
+                setCopiedForward(true);
+                setTimeout(() => setCopiedForward(false), 1800);
+              }}
+            >
+              <Icon name={copiedForward ? 'check' : 'copy'} size={14} />
+              {copiedForward ? '已复制' : '复制链接'}
+            </Button>
+          </div>
+        </div>
+      </NativeModalDialog>
     </Desk>
   );
 }

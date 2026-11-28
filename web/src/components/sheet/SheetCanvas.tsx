@@ -31,16 +31,17 @@ import { DeadlinePopover } from './DeadlinePopover';
 import {
   StationaryTopClipStub,
   TopPerforationPullZone,
-  TornTopPaperEdgeOverlay,
 } from './TopClipTearEdge';
 
 interface SheetCanvasProps {
   sheet: TearSheet;
   mode: 'owner' | 'collaborator';
+  ownerPersona?: { nickname: string; inkColor: string };
   allowGuestAppend?: boolean;
   tearingAnim?: boolean;
   tearResetKey?: number;
   showStockSwitcher?: boolean;
+  allowConfidentialStock?: boolean;
   leadMinutes?: number;
   onChangeLeadMinutes?: (mins: number) => void;
   onUpdateSheet?: (updater: (prev: TearSheet) => TearSheet) => void;
@@ -52,13 +53,29 @@ interface SheetCanvasProps {
   onUndoableDelete?: (deletedBlock: Block) => void;
 }
 
-export const STOCK_LABELS: Array<{ id: PaperStock; label: string; isSecret?: boolean }> = [
+const STOCK_LABELS: Array<{ id: PaperStock; label: string; isSecret?: boolean }> = [
   { id: 'lined', label: '横线活页' },
   { id: 'receipt', label: '锯齿小票' },
   { id: 'grid', label: '抹茶方格' },
   { id: 'dot', label: '点阵卡片' },
   { id: 'confidential_kraft', label: '机密牛皮', isSecret: true },
 ];
+
+export { STOCK_LABELS };
+
+function setAndroidSuppressFloatingTextMenu(suppress: boolean): void {
+  if (typeof window === 'undefined') return;
+  const bridge = (
+    window as unknown as {
+      __tsSelectionBridge?: { setSuppressFloatingMenu?: (v: boolean) => void };
+    }
+  ).__tsSelectionBridge;
+  try {
+    bridge?.setSuppressFloatingMenu?.(suppress);
+  } catch {
+    // ignore
+  }
+}
 
 function computeCharOffsetInBlock(
   blockEl: HTMLElement,
@@ -90,9 +107,11 @@ function computeCharOffsetInBlock(
 export function SheetCanvas({
   sheet,
   mode,
+  ownerPersona,
   allowGuestAppend = false,
   tearingAnim = false,
   showStockSwitcher = true,
+  allowConfidentialStock = true,
   leadMinutes,
   onChangeLeadMinutes,
   onUpdateSheet,
@@ -105,6 +124,7 @@ export function SheetCanvas({
 }: SheetCanvasProps) {
   const listHeadingId = useId();
   const sheetRootRef = useRef<HTMLDivElement | null>(null);
+  const sheetAnimWrapRef = useRef<HTMLDivElement | null>(null);
   const listContainerRef = useRef<HTMLUListElement | null>(null);
 
   const [newEntryText, setNewEntryText] = useState('');
@@ -113,21 +133,29 @@ export function SheetCanvas({
   const [noteDraft, setNoteDraft] = useState('');
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
 
-  const [dragState, setDragState] = useState<{
+  interface DragReorderSession {
     blockId: string;
     fromIdx: number;
     toIdx: number;
     startY: number;
     deltaY: number;
     midpoints: number[];
-  } | null>(null);
+    draggedHeight: number;
+    hasMoved: boolean;
+  }
+
+  const [dragState, setDragState] = useState<DragReorderSession | null>(null);
+  const dragStateRef = useRef<DragReorderSession | null>(null);
+  const isDragActive = Boolean(dragState);
 
   const editable = mode === 'owner';
   const canPeekRedacted = mode === 'owner';
   const sheetKind: SheetKind = sheet.sheetKind ?? 'checklist';
   const isMemoMode = sheetKind === 'memo';
-  const isTornFromTop =
-    tearingAnim || mode === 'collaborator' || Boolean(sheet.shareMeta);
+  const isAlreadyTorn = mode === 'collaborator' || Boolean(sheet.tornAt || sheet.shareMeta);
+  const isTornFromTop = tearingAnim || isAlreadyTorn;
+  const ownerNick = ownerPersona?.nickname?.trim() || '我';
+  const ownerInk = ownerPersona?.inkColor || '#3b7a4b';
 
   const todoBlocks = sheet.blocks.filter((b) => b.type === 'todo');
   const doneCount = todoBlocks.filter((b) => b.checked).length;
@@ -188,6 +216,21 @@ export function SheetCanvas({
     if (!editable) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const onSelChange = () => {
+      const curDrag = dragStateRef.current;
+      if (curDrag) {
+        if (curDrag.hasMoved) {
+          window.getSelection()?.removeAllRanges();
+          return;
+        }
+        const selCheck = window.getSelection();
+        if (selCheck && !selCheck.isCollapsed && selCheck.toString().trim().length > 0) {
+          // User held stationary directly on a word to select text rather than dragging
+          dragStateRef.current = null;
+          setDragState(null);
+        } else {
+          return;
+        }
+      }
       const activeEl = document.activeElement;
       const inInput =
         activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
@@ -198,19 +241,45 @@ export function SheetCanvas({
           clearTimeout(timer);
           timer = null;
         }
-        setActiveSelection((prev) => (prev === null ? prev : null));
         return;
       }
       if (timer) clearTimeout(timer);
       timer = setTimeout(() => {
         timer = null;
         inspectDomSelection();
-      }, 80);
+      }, 65);
     };
+
+    const onGlobalPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest('[data-selection-tooltip]')) {
+        return;
+      }
+      const inInput =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        Boolean(target.closest('input, textarea'));
+      if (inInput) {
+        setAndroidSuppressFloatingTextMenu(false);
+        setActiveSelection((prev) => (prev === null ? prev : null));
+        return;
+      }
+      if (target.closest('[data-block-id]')) {
+        setAndroidSuppressFloatingTextMenu(true);
+        return;
+      }
+      setAndroidSuppressFloatingTextMenu(false);
+      setActiveSelection((prev) => (prev === null ? prev : null));
+    };
+
     document.addEventListener('selectionchange', onSelChange);
+    document.addEventListener('pointerdown', onGlobalPointerDown, true);
     return () => {
       if (timer) clearTimeout(timer);
+      setAndroidSuppressFloatingTextMenu(false);
       document.removeEventListener('selectionchange', onSelChange);
+      document.removeEventListener('pointerdown', onGlobalPointerDown, true);
     };
   }, [editable, inspectDomSelection]);
 
@@ -235,89 +304,186 @@ export function SheetCanvas({
   };
 
   const handleStartDragReorder = useCallback(
-    (blockId: string, _pointerId: number, clientY: number) => {
+    (blockId: string, _pointerType: string, clientY: number) => {
       const fromIdx = sheet.blocks.findIndex((b) => b.id === blockId);
       if (fromIdx === -1) return;
       const ul = listContainerRef.current;
-      const midpoints = ul
-        ? (Array.from(ul.children) as HTMLElement[]).map((el) => {
-            const r = el.getBoundingClientRect();
-            return r.top + r.height / 2;
-          })
-        : [];
+      const childEls = ul ? (Array.from(ul.children) as HTMLElement[]) : [];
+      const rects = childEls.map((el) => el.getBoundingClientRect());
+      const midpoints = rects.map((r) => r.top + r.height / 2);
+      const draggedHeight = Math.round((rects[fromIdx]?.height ?? 52) + 6);
+
+      window.getSelection()?.removeAllRanges();
       setActiveSelection(null);
-      setDragState({
+
+      const session: DragReorderSession = {
         blockId,
         fromIdx,
         toIdx: fromIdx,
         startY: clientY,
         deltaY: 0,
         midpoints,
-      });
+        draggedHeight,
+        hasMoved: false,
+      };
+      dragStateRef.current = session;
+      setDragState(session);
     },
     [sheet.blocks],
   );
 
   useEffect(() => {
-    if (!dragState) return;
+    if (!isDragActive) return;
 
-    const onMove = (e: PointerEvent) => {
-      e.preventDefault();
-      const dy = e.clientY - dragState.startY;
-      let nextToIdx = dragState.fromIdx;
+    let rafId: number | null = null;
+    let pendingY: number | null = null;
 
-      const mids = dragState.midpoints;
+    const flushClientY = (clientY: number) => {
+      const cur = dragStateRef.current;
+      if (!cur) return;
+      const dy = clientY - cur.startY;
+      const movedNow = cur.hasMoved || Math.abs(dy) > 5;
+      if (movedNow && !cur.hasMoved) {
+        window.getSelection()?.removeAllRanges();
+      }
+
+      // Direct GPU DOM transform update at full 120fps without waiting on React reconciliation
+      const rowEl = listContainerRef.current?.querySelector<HTMLElement>(
+        `[data-todo-row-id="${cur.blockId}"]`,
+      );
+      if (rowEl) {
+        rowEl.style.transform = `translate3d(0, ${dy.toFixed(1)}px, 0) scale(1.02) rotate(-0.4deg)`;
+      }
+
+      let nextToIdx = cur.fromIdx;
+      const mids = cur.midpoints;
       if (mids.length > 0) {
         if (dy > 0) {
-          for (let i = dragState.fromIdx + 1; i < mids.length; i++) {
-            if (e.clientY > mids[i]) {
+          for (let i = cur.fromIdx + 1; i < mids.length; i++) {
+            if (clientY > mids[i]) {
               nextToIdx = i;
             }
           }
         } else if (dy < 0) {
-          for (let i = dragState.fromIdx - 1; i >= 0; i--) {
-            if (e.clientY < mids[i]) {
+          for (let i = cur.fromIdx - 1; i >= 0; i--) {
+            if (clientY < mids[i]) {
               nextToIdx = i;
             }
           }
         }
       }
-
-      setDragState((prev) =>
-        prev ? { ...prev, deltaY: dy, toIdx: nextToIdx } : null,
-      );
+      const slotChanged = nextToIdx !== cur.toIdx || movedNow !== cur.hasMoved;
+      const next: DragReorderSession = {
+        ...cur,
+        deltaY: dy,
+        toIdx: nextToIdx,
+        hasMoved: movedNow,
+      };
+      dragStateRef.current = next;
+      if (slotChanged) {
+        setDragState(next);
+      }
     };
 
-    const onEnd = () => {
-      setDragState((curr) => {
-        if (curr && curr.fromIdx !== curr.toIdx && onUpdateSheet) {
-          onUpdateSheet((prev) => {
-            const nextBlocks = [...prev.blocks];
-            const [moved] = nextBlocks.splice(curr.fromIdx, 1);
-            if (moved) {
-              nextBlocks.splice(curr.toIdx, 0, moved);
-            }
-            return {
-              ...prev,
-              updatedAt: Date.now(),
-              blocks: nextBlocks,
-            };
-          });
-          setLiveStatus(`已调整至第 ${curr.toIdx + 1} 行`);
+    const moveToClientY = (clientY: number) => {
+      pendingY = clientY;
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        if (pendingY !== null) {
+          flushClientY(pendingY);
         }
-        return null;
       });
     };
 
-    window.addEventListener('pointermove', onMove, { passive: false });
-    window.addEventListener('pointerup', onEnd);
-    window.addEventListener('pointercancel', onEnd);
-    return () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onEnd);
-      window.removeEventListener('pointercancel', onEnd);
+    const commitAndEnd = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+        if (pendingY !== null) {
+          flushClientY(pendingY);
+        }
+      }
+      const cur = dragStateRef.current;
+      if (!cur) return;
+      const rowEl = listContainerRef.current?.querySelector<HTMLElement>(
+        `[data-todo-row-id="${cur.blockId}"]`,
+      );
+      if (rowEl) {
+        rowEl.style.transform = '';
+      }
+      dragStateRef.current = null;
+      setDragState(null);
+      if (cur.fromIdx !== cur.toIdx && onUpdateSheet) {
+        onUpdateSheet((prev) => {
+          const nextBlocks = [...prev.blocks];
+          if (cur.fromIdx < 0 || cur.fromIdx >= nextBlocks.length) return prev;
+          const [moved] = nextBlocks.splice(cur.fromIdx, 1);
+          if (moved) {
+            const clampedTo = Math.max(0, Math.min(nextBlocks.length, cur.toIdx));
+            nextBlocks.splice(clampedTo, 0, moved);
+          }
+          return {
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: nextBlocks,
+          };
+        });
+        setLiveStatus(`已调整至第 ${cur.toIdx + 1} 行`);
+      }
     };
-  }, [dragState, onUpdateSheet]);
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (!dragStateRef.current) return;
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+      const touch = e.touches[0];
+      if (touch) {
+        moveToClientY(touch.clientY);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length === 0) {
+        commitAndEnd();
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      if (!dragStateRef.current || e.pointerType === 'touch') return;
+      e.preventDefault();
+      moveToClientY(e.clientY);
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') return;
+      commitAndEnd();
+    };
+
+    const onContextMenu = (e: Event) => {
+      if (dragStateRef.current?.hasMoved) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener('touchmove', onTouchMove, { passive: false, capture: true });
+    window.addEventListener('touchend', onTouchEnd, { capture: true });
+    window.addEventListener('touchcancel', commitAndEnd, { capture: true });
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('contextmenu', onContextMenu, true);
+
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      window.removeEventListener('touchmove', onTouchMove, true);
+      window.removeEventListener('touchend', onTouchEnd, true);
+      window.removeEventListener('touchcancel', commitAndEnd, true);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('contextmenu', onContextMenu, true);
+    };
+  }, [isDragActive, onUpdateSheet]);
 
   const handleToggleSheetKind = (nextKind: SheetKind) => {
     if (!editable || !onUpdateSheet || nextKind === sheetKind) return;
@@ -358,7 +524,7 @@ export function SheetCanvas({
               ...b,
               checked: nextChecked,
               checkedBy: nextChecked
-                ? { nickname: '机主', inkColor: '#3b7a4b', at: Date.now() }
+                ? { nickname: ownerNick, inkColor: ownerInk, at: Date.now() }
                 : null,
             }
           : b,
@@ -371,7 +537,7 @@ export function SheetCanvas({
           type: 'toggle_todo',
           blockId: block.id,
           checked: nextChecked,
-          actor: { nickname: '机主', inkColor: '#3b7a4b' },
+          actor: { nickname: ownerNick, inkColor: ownerInk },
         },
         { ownerToken: sheet.shareMeta.ownerToken },
       ).catch(() => {});
@@ -386,7 +552,7 @@ export function SheetCanvas({
     const newStamp = {
       id: `stm_${Date.now().toString(36)}`,
       label,
-      by: '机主',
+      by: ownerNick,
       inkColor: color,
       seedOffset: (Date.now() % 89) + 1,
       at: Date.now(),
@@ -410,7 +576,7 @@ export function SheetCanvas({
           type: 'add_stamp',
           blockId,
           stamp: newStamp,
-          actor: { nickname: '机主', inkColor: color },
+          actor: { nickname: ownerNick, inkColor: color },
         },
         { ownerToken: sheet.shareMeta.ownerToken },
       ).catch(() => {});
@@ -461,7 +627,7 @@ export function SheetCanvas({
           type: 'append_todo',
           blockId: newBlockId,
           todoText: txt,
-          actor: { nickname: '机主', inkColor: '#3b7a4b' },
+          actor: { nickname: ownerNick, inkColor: ownerInk },
         },
         { ownerToken: sheet.shareMeta.ownerToken },
       ).catch(() => {});
@@ -512,6 +678,7 @@ export function SheetCanvas({
       {!isTornFromTop && (
         <TopPerforationPullZone
           enabled={editable && sheet.stock !== 'confidential_kraft'}
+          pullTargetRef={sheetAnimWrapRef}
           onTearFromTop={onRequestTearShare}
         />
       )}
@@ -543,8 +710,9 @@ export function SheetCanvas({
                   updatedAt: Date.now(),
                 }))
               }
+              placeholder={isMemoMode ? '输入备忘录标题…' : '输入便签标题…'}
               aria-label="活页标题"
-              className="block w-full resize-none overflow-hidden field-sizing-content bg-transparent font-script text-[1.65rem] leading-8 font-bold text-ink focus:outline-none sm:text-[1.95rem]"
+              className="block w-full resize-none overflow-hidden field-sizing-content bg-transparent font-script text-[1.65rem] leading-8 font-bold text-ink placeholder:text-pencil-text/65 focus:outline-none sm:text-[1.95rem]"
             />
           ) : (
             <h2
@@ -552,7 +720,7 @@ export function SheetCanvas({
               tabIndex={-1}
               className="font-script text-[1.65rem] leading-8 font-bold break-words text-ink sm:text-[1.95rem]"
             >
-              {sheet.title}
+              {sheet.title.trim() || (isMemoMode ? '无标题备忘录' : '无标题便签')}
             </h2>
           )}
 
@@ -650,9 +818,18 @@ export function SheetCanvas({
         ref={listContainerRef}
         role="list"
         aria-labelledby={editable ? undefined : listHeadingId}
-        aria-label={editable ? sheet.title : undefined}
+        aria-label={editable ? sheet.title.trim() || '便签内容列表' : undefined}
         className="SwipeableList mt-2 space-y-1.5"
       >
+        {sheet.blocks.length === 0 && (
+          <li className="py-4 font-hand text-sm text-pencil-text">
+            {editable
+              ? isMemoMode
+                ? '在下方输入框写下第一段内容，或添加插图…'
+                : '在下方输入框添加第一条待办事项…'
+              : '暂无内容'}
+          </li>
+        )}
         {sheet.blocks.map((block, index) => {
           const blockSeed = sheet.seed + index * 31;
           const isBeingDragged = dragState?.blockId === block.id;
@@ -703,31 +880,11 @@ export function SheetCanvas({
                       ? () => {
                           onUndoableDelete?.(block);
                           setLiveStatus('已删除一张插图');
-                          onUpdateSheet?.((prev) => {
-                            const nextBlocks = prev.blocks.filter((b) => b.id !== block.id);
-                            return {
-                              ...prev,
-                              updatedAt: Date.now(),
-                              blocks:
-                                nextBlocks.length > 0
-                                  ? nextBlocks
-                                  : [
-                                      isMemoMode
-                                        ? {
-                                            id: `n_${Date.now().toString(36)}`,
-                                            type: 'note',
-                                            spans: [{ kind: 'text', text: '在这里写下内容…' }],
-                                          }
-                                        : {
-                                            id: `b_${Date.now().toString(36)}`,
-                                            type: 'todo',
-                                            checked: false,
-                                            spans: [{ kind: 'text', text: '写下一件要办的事' }],
-                                            stamps: [],
-                                          },
-                                    ],
-                            };
-                          });
+                          onUpdateSheet?.((prev) => ({
+                            ...prev,
+                            updatedAt: Date.now(),
+                            blocks: prev.blocks.filter((b) => b.id !== block.id),
+                          }));
                         }
                       : undefined
                   }
@@ -806,7 +963,7 @@ export function SheetCanvas({
                         >
                           <Icon name="pencil" size={14} />
                         </button>
-                        {sheet.blocks.length > 1 && (
+                        {editable && (
                           <button
                             type="button"
                             onClick={() => {
@@ -915,7 +1072,7 @@ export function SheetCanvas({
                           <Icon name="pencil" size={14} />
                         </button>
                       )}
-                      {sheet.blocks.length > 1 && (
+                      {editable && (
                         <button
                           type="button"
                           onClick={() => {
@@ -939,6 +1096,19 @@ export function SheetCanvas({
             );
           }
 
+          const siblingShiftY =
+            dragState && !isBeingDragged
+              ? dragState.fromIdx < dragState.toIdx &&
+                index > dragState.fromIdx &&
+                index <= dragState.toIdx
+                ? -dragState.draggedHeight
+                : dragState.fromIdx > dragState.toIdx &&
+                    index >= dragState.toIdx &&
+                    index < dragState.fromIdx
+                  ? dragState.draggedHeight
+                  : 0
+              : 0;
+
           return (
             <SwipeableTodoRow
               key={block.id}
@@ -952,6 +1122,7 @@ export function SheetCanvas({
               isDragging={isBeingDragged}
               anyDragging={Boolean(dragState)}
               dragTranslateY={isBeingDragged ? dragState!.deltaY : 0}
+              shiftTranslateY={siblingShiftY}
               showDropLineAbove={showDropAbove}
               showDropLineBelow={showDropBelow}
               onStartDragReorder={editable ? handleStartDragReorder : undefined}
@@ -966,7 +1137,7 @@ export function SheetCanvas({
                 }))
               }
               onDelete={
-                editable && sheet.blocks.length > 1
+                editable
                   ? () => {
                       onUndoableDelete?.(block);
                       setLiveStatus('已撕除一条待办');
@@ -1089,7 +1260,9 @@ export function SheetCanvas({
 
   const renderStockSheet = () => {
     const topFastener = isTornFromTop ? false : ('binder-clip' as const);
-    const commonPadding = 'relative min-h-[24rem] px-4 pt-8 pb-8 sm:px-7 sm:pt-9';
+    const commonPadding = isTornFromTop
+      ? 'relative min-h-[24rem] px-4 pt-6 pb-8 sm:px-7 sm:pt-7'
+      : 'relative min-h-[24rem] px-4 pt-8 pb-8 sm:px-7 sm:pt-9';
 
     switch (sheet.stock) {
       case 'lined':
@@ -1098,7 +1271,7 @@ export function SheetCanvas({
             as="article"
             stock="paper"
             rules="pad"
-            edge={{ bottom: 'torn' }}
+            edge={isTornFromTop ? { top: 'torn', bottom: 'torn' } : { bottom: 'torn' }}
             fastener={topFastener}
             shadow="lift"
             curl
@@ -1106,7 +1279,6 @@ export function SheetCanvas({
             seed={sheet.seed}
             className={commonPadding}
           >
-            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1117,7 +1289,7 @@ export function SheetCanvas({
             as="article"
             stock="graph"
             rules="graph"
-            edge={{ bottom: 'torn' }}
+            edge={isTornFromTop ? { top: 'torn', bottom: 'torn' } : { bottom: 'torn' }}
             fastener={topFastener}
             shadow="lift"
             curl
@@ -1125,7 +1297,6 @@ export function SheetCanvas({
             seed={sheet.seed}
             className={commonPadding}
           >
-            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1136,14 +1307,13 @@ export function SheetCanvas({
             as="article"
             stock="index-card"
             rules="dots"
-            edge="cut"
+            edge={isTornFromTop ? { top: 'torn' } : 'cut'}
             fastener={topFastener}
             shadow="card"
             tilt={0.18}
             seed={sheet.seed}
             className={commonPadding}
           >
-            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1154,14 +1324,15 @@ export function SheetCanvas({
             as="article"
             stock="receipt"
             rules="none"
-            edge={{ bottom: 'zig' }}
+            edge={isTornFromTop ? { top: 'torn', bottom: 'zig' } : { bottom: 'zig' }}
             fastener={topFastener}
             shadow="slip"
             tilt={-0.14}
             seed={sheet.seed}
-            className="relative mx-auto min-h-[24rem] max-w-xl px-4 py-8 font-type sm:px-7 sm:py-9"
+            className={`relative mx-auto min-h-[24rem] max-w-xl px-4 font-type sm:px-7 ${
+              isTornFromTop ? 'pt-6 pb-8 sm:pt-7 sm:pb-9' : 'py-8 sm:py-9'
+            }`}
           >
-            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1173,7 +1344,7 @@ export function SheetCanvas({
             stock="kraft"
             rules="ruled-hand"
             edge="deckle"
-            fastener="binder-clip"
+            fastener={isTornFromTop ? false : 'binder-clip'}
             shadow="lift"
             tilt={0.14}
             seed={sheet.seed}
@@ -1214,7 +1385,7 @@ export function SheetCanvas({
             className="min-w-0 max-w-full px-2 py-1.5"
           >
             <div className="flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-              {STOCK_LABELS.map((st) => {
+              {STOCK_LABELS.filter((st) => allowConfidentialStock || !st.isSecret).map((st) => {
                 const active = sheet.stock === st.id;
                 return (
                   <button
@@ -1284,10 +1455,10 @@ export function SheetCanvas({
         </div>
       )}
 
-      <div className="relative pt-7">
+      <div className={isAlreadyTorn && !tearingAnim ? 'relative pt-2.5' : 'relative pt-7'}>
         {tearingAnim && <StationaryTopClipStub seed={sheet.seed} />}
 
-        <div className={tearingAnim ? 'ts-tearing' : ''}>
+        <div ref={sheetAnimWrapRef} className={tearingAnim ? 'ts-tearing' : ''}>
           <Mascot
             pose={
               allDone

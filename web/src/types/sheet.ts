@@ -163,6 +163,7 @@ export interface TearSheet {
   stickers?: StickerPlacement[];
   blocks: Block[];
   shareMeta?: ShareMeta | null;
+  tornAt?: number | null;
   pinnedToWidget?: boolean;
   createdAt: number;
   updatedAt: number;

@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import type {
   AIConfig,
@@ -11,6 +11,7 @@ import {
   playDeskBellChime,
 } from '@/lib/reminder/deadlineAlarm';
 import {
+  type ApkUpdateProgressPayload,
   ensureAndroidNotificationPermission,
   startAndroidAlarmNotification,
 } from '@/lib/native/nativeBridge';
@@ -21,17 +22,23 @@ import {
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
 import {
+  getOrCreatePersona,
+  STAMP_COLOR_SWATCHES,
+  type StationeryPersona,
+} from '@/lib/collab/persona';
+import {
   APP_LICENSE,
   APP_VERSION,
-  BUILTIN_RELEASE_NOTES,
-  compareSemver,
-  GHCR_IMAGE_REF,
-  GITHUB_RELEASES_API,
   GITHUB_REPO_SLUG,
   GITHUB_REPO_URL,
   OPEN_SOURCE_COMPONENTS,
   type VersionReleaseNote,
 } from '@/lib/about/aboutCatalog';
+import {
+  checkRepositoryReleaseUpdate,
+  formatByteSize,
+  loadCachedRepoRelease,
+} from '@/lib/about/appUpdater';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import { PaperMarkdown } from '@/components/common/PaperMarkdown';
 import { Paper } from '@/components/ui/paper';
@@ -51,6 +58,7 @@ import { Icon } from '@/components/ui/icon';
 
 export type SettingsSubPage =
   | 'hub'
+  | 'profile'
   | 'server'
   | 'reminder'
   | 'ai'
@@ -60,22 +68,28 @@ export type SettingsSubPage =
   | 'about';
 
 const LEAD_MINUTE_PRESETS = [1, 5, 10, 15, 30, 60];
+const RANDOM_PEN_SUFFIXES = ['松鼠', '山雀', '刺猬', '狸猫', '白鹭', '小鹿', '海獭', '柴犬'];
 
 interface SettingsWorkspaceProps {
   subPage: SettingsSubPage;
   onChangeSubPage: (next: SettingsSubPage) => void;
   onBackToWorkspace: () => void;
   sheets: TearSheet[];
-  currentSheet: TearSheet;
+  currentSheet?: TearSheet;
   onJumpToSheet: (sheetId: string) => void;
+  persona?: StationeryPersona;
+  onSavePersona?: (next: StationeryPersona) => void;
   aiConfig: AIConfig;
   customWords: string[];
   reminderSettings: ReminderSettings;
   lastAudit: PrivacyAuditSnapshot | null;
+  updateProgress?: ApkUpdateProgressPayload | null;
+  onStartBackgroundUpdate?: (release: VersionReleaseNote) => void;
   onSaveReminder: (next: ReminderSettings) => void;
   onSaveAIConfig: (next: AIConfig) => void;
   onSaveCustomWords: (nextWords: string[]) => void;
-  onResetDemoSheets: () => void;
+  onImportBackupSheets: (imported: TearSheet[]) => void;
+  onClearAllSheets: () => void;
   onOpenShareLink?: (rawLink: string) => { ok: boolean; error?: string };
 }
 
@@ -86,16 +100,23 @@ export function SettingsWorkspace({
   sheets,
   currentSheet,
   onJumpToSheet,
+  persona: personaProp,
+  onSavePersona,
   aiConfig,
   customWords,
   reminderSettings,
   lastAudit,
+  updateProgress,
+  onStartBackgroundUpdate,
   onSaveReminder,
   onSaveAIConfig,
   onSaveCustomWords,
-  onResetDemoSheets,
+  onImportBackupSheets,
+  onClearAllSheets,
   onOpenShareLink,
 }: SettingsWorkspaceProps) {
+  const profileHeadingId = useId();
+  const nicknameInputId = useId();
   const serverHeadingId = useId();
   const reminderHeadingId = useId();
   const aiHeadingId = useId();
@@ -108,11 +129,16 @@ export function SettingsWorkspace({
   const apiKeyInputId = useId();
   const wordsInputId = useId();
 
+  const resolvedPersona = useMemo(() => personaProp ?? getOrCreatePersona(), [personaProp]);
+  const [nickDraft, setNickDraft] = useState<string>(resolvedPersona.nickname);
+  const [inkDraft, setInkDraft] = useState<string>(resolvedPersona.inkColor);
   const [remDraft, setRemDraft] = useState<ReminderSettings>(reminderSettings);
   const [aiDraft, setAiDraft] = useState<AIConfig>(aiConfig);
   const [showApiKey, setShowApiKey] = useState(false);
   const [wordsText, setWordsText] = useState(() => customWords.join('，'));
-  const [confirmReset, setConfirmReset] = useState(false);
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [backupFeedback, setBackupFeedback] = useState<string | null>(null);
+  const backupFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [serverDraft, setServerDraft] = useState<string>(() => getConfiguredServerOrigin());
   const [probingServer, setProbingServer] = useState(false);
@@ -129,10 +155,14 @@ export function SettingsWorkspace({
     status: 'idle' | 'up_to_date' | 'update_available' | 'error';
     message: string;
     checkedAt?: string;
-    latestNote?: VersionReleaseNote;
-  }>({
-    status: 'idle',
-    message: '点击「检查版本更新」可在线查询最新版本与更新说明',
+    latestNote: VersionReleaseNote | null;
+  }>(() => {
+    const cached = loadCachedRepoRelease();
+    return {
+      status: 'idle',
+      message: '点击「检查版本更新」获取最新发行版本与更新说明',
+      latestNote: cached,
+    };
   });
 
   useEffect(() => {
@@ -156,6 +186,24 @@ export function SettingsWorkspace({
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   }, [subPage]);
+
+  useEffect(() => {
+    if (!backupFeedback) return;
+    const timer = setTimeout(() => setBackupFeedback(null), 3500);
+    return () => clearTimeout(timer);
+  }, [backupFeedback]);
+
+  useEffect(() => {
+    if (!serverProbeFeedback) return;
+    const timer = setTimeout(() => setServerProbeFeedback(null), 4000);
+    return () => clearTimeout(timer);
+  }, [serverProbeFeedback]);
+
+  useEffect(() => {
+    if (!pasteLinkError) return;
+    const timer = setTimeout(() => setPasteLinkError(null), 4500);
+    return () => clearTimeout(timer);
+  }, [pasteLinkError]);
 
   const upcomingDeadlines = useMemo(() => {
     const items: Array<{
@@ -195,7 +243,10 @@ export function SettingsWorkspace({
     return items.sort((a, b) => a.dueAt - b.dueAt);
   }, [sheets]);
 
-  const strippedSheetObj = useMemo(() => stripSheetForShare(currentSheet), [currentSheet]);
+  const strippedSheetObj = useMemo(
+    () => (currentSheet ? stripSheetForShare(currentSheet) : null),
+    [currentSheet],
+  );
 
   const handleServerSaveAndTest = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -283,91 +334,99 @@ export function SettingsWorkspace({
     }
   })();
 
-  const handleCheckUpdate = async () => {
-    setCheckingUpdate(true);
-    const checkedTime = new Date().toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+  const handleImportBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
     try {
-      const res = await fetch(GITHUB_RELEASES_API, {
-        headers: { Accept: 'application/vnd.github+json' },
-      });
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-      const releases = (await res.json()) as Array<{
-        tag_name?: string;
-        name?: string;
-        body?: string;
-        prerelease?: boolean;
-        published_at?: string;
-        html_url?: string;
-        assets?: Array<{ name?: string; browser_download_url?: string }>;
-      }>;
-
-      if (!Array.isArray(releases) || releases.length === 0) {
-        setUpdateState({
-          status: 'up_to_date',
-          checkedAt: checkedTime,
-          message: `当前已是最新版本 v${APP_VERSION}`,
-        });
+      const raw = await file.text();
+      const parsed = JSON.parse(raw) as unknown;
+      if (!Array.isArray(parsed)) {
+        setBackupFeedback('备份文件格式不正确，请选择有效的 JSON 备份文件');
         return;
       }
-
-      const top = releases[0];
-      const remoteTag = (top.tag_name || top.name || `v${APP_VERSION}`).trim();
-      const apkAsset = (top.assets ?? []).find((a) =>
-        (a.name ?? '').toLowerCase().endsWith('.apk'),
+      const valid = parsed.filter(
+        (item): item is TearSheet =>
+          Boolean(item && typeof item === 'object' && 'id' in item && 'blocks' in item),
       );
-      const remoteNote: VersionReleaseNote = {
-        version: remoteTag.startsWith('v') ? remoteTag : `v${remoteTag}`,
-        publishedAt: top.published_at ? top.published_at.slice(0, 10) : '最新发布',
-        channel: top.prerelease ? 'preview' : 'stable',
-        htmlUrl: top.html_url || `${GITHUB_REPO_URL}/releases`,
-        apkDownloadUrl: apkAsset?.browser_download_url,
-        markdown:
-          top.body && top.body.trim().length > 0
-            ? top.body
-            : BUILTIN_RELEASE_NOTES[0].markdown,
-      };
+      if (valid.length === 0) {
+        setBackupFeedback('该备份文件中未包含有效的便签数据');
+        return;
+      }
+      onImportBackupSheets(valid);
+      setBackupFeedback(`已成功导入 ${valid.length} 张便签`);
+    } catch {
+      setBackupFeedback('读取备份文件失败，请确认文件未损坏');
+    }
+  };
 
-      const cmp = compareSemver(remoteTag, APP_VERSION);
-      if (cmp > 0) {
+  const handleCheckUpdate = useCallback(async () => {
+    setCheckingUpdate(true);
+    try {
+      const res = await checkRepositoryReleaseUpdate();
+      if (!res.latestRelease) {
+        setUpdateState((prev) => ({
+          status: 'up_to_date',
+          checkedAt: res.checkedAt,
+          message: `当前已是最新版本 v${APP_VERSION}`,
+          latestNote: prev.latestNote,
+        }));
+        return;
+      }
+      if (res.hasUpdate) {
         setUpdateState({
           status: 'update_available',
-          checkedAt: checkedTime,
-          message: `发现新版本 ${remoteNote.version}，可在下方查看更新内容并下载`,
-          latestNote: remoteNote,
+          checkedAt: res.checkedAt,
+          message: `发现新版本 ${res.latestRelease.version}，支持后台下载并安装`,
+          latestNote: res.latestRelease,
         });
       } else {
         setUpdateState({
           status: 'up_to_date',
-          checkedAt: checkedTime,
+          checkedAt: res.checkedAt,
           message: `当前已是最新版本 v${APP_VERSION}`,
-          latestNote: remoteNote,
+          latestNote: res.latestRelease,
         });
       }
     } catch {
-      setUpdateState({
+      setUpdateState((prev) => ({
         status: 'error',
-        checkedAt: checkedTime,
-        message: `暂时无法连接更新服务，以下显示当前 v${APP_VERSION} 版本说明`,
-      });
+        checkedAt: new Date().toLocaleTimeString('zh-CN', {
+          hour: '2-digit',
+          minute: '2-digit',
+        }),
+        message: '暂时无法连接仓库获取更新说明，请检查网络后重试',
+        latestNote: prev.latestNote,
+      }));
     } finally {
       setCheckingUpdate(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (subPage === 'about') {
+      void handleCheckUpdate();
+    }
+  }, [subPage, handleCheckUpdate]);
 
   const hubEntries: ReadonlyArray<{
     id: Exclude<SettingsSubPage, 'hub'>;
     title: string;
     desc: string;
     badge: string;
-    icon: 'link' | 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive' | 'info';
+    icon: 'pencil' | 'link' | 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive' | 'info';
     stock: 'paper' | 'pad' | 'kraft' | 'graph' | 'slip';
     tilt: number;
   }> = [
+    {
+      id: 'profile',
+      title: '个人署名与墨水',
+      desc: '设置你的用户名与专属墨水颜色，在勾选待办、盖章与在线协作时展示你的笔迹署名',
+      badge: resolvedPersona.nickname,
+      icon: 'pencil',
+      stock: 'slip',
+      tilt: 0.26,
+    },
     {
       id: 'server',
       title: '在线分享服务',
@@ -418,7 +477,7 @@ export function SettingsWorkspace({
     {
       id: 'data',
       title: '本地备份与恢复',
-      desc: '将手机或电脑里的全部便签导出为备份文件，或一键恢复初始示例便签',
+      desc: '将本机便签导出为备份文件，或从备份文件导入恢复',
       badge: `共 ${sheets.length} 张便签`,
       icon: 'archive',
       stock: 'slip',
@@ -546,6 +605,151 @@ export function SettingsWorkspace({
             </li>
           ))}
         </ul>
+      )}
+
+      {subPage === 'profile' && (
+        <Paper
+          as="section"
+          stock="paper"
+          rules="pad"
+          edge={{ bottom: 'torn' }}
+          tape="top"
+          curl
+          shadow="paper"
+          tilt={0.14}
+          seed="sheet-settings-profile"
+          className="space-y-5 px-5 pt-7 pb-8 sm:px-8"
+        >
+          <form
+            aria-labelledby={profileHeadingId}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cleaned = nickDraft.trim().slice(0, 16) || resolvedPersona.nickname;
+              setNickDraft(cleaned);
+              onSavePersona?.({
+                ...resolvedPersona,
+                nickname: cleaned,
+                inkColor: inkDraft || '#23408f',
+              });
+            }}
+            className="space-y-5"
+          >
+            <header>
+              <h1
+                id={profileHeadingId}
+                tabIndex={-1}
+                className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink"
+              >
+                <Icon name="pencil" size={21} className="text-ink-you" />
+                个人署名与墨水
+              </h1>
+              <p className="mt-1 font-hand text-sm text-ink-soft">
+                设置你的用户名与专属墨水颜色。在勾选待办、盖互动印章或参与好友分享的协作单时，都会展示你的署名。
+              </p>
+            </header>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor={nicknameInputId} className="font-hand text-sm font-bold text-ink">
+                  用户名（1 – 16 个字）：
+                </Label>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  seed="random-pen-nick"
+                  onClick={() => {
+                    const sw =
+                      STAMP_COLOR_SWATCHES[
+                        Math.floor(Math.random() * STAMP_COLOR_SWATCHES.length)
+                      ];
+                    const anim =
+                      RANDOM_PEN_SUFFIXES[
+                        Math.floor(Math.random() * RANDOM_PEN_SUFFIXES.length)
+                      ];
+                    setNickDraft(`${sw.name}·${anim}`);
+                    setInkDraft(sw.color);
+                  }}
+                >
+                  随机换个笔名
+                </Button>
+              </div>
+              <Input
+                id={nicknameInputId}
+                name="personaNickname"
+                type="text"
+                maxLength={16}
+                seed="persona-nick-input"
+                value={nickDraft}
+                onChange={(e) => setNickDraft(e.target.value)}
+                placeholder="输入你的名字或昵称…"
+                className="font-hand text-base font-bold"
+              />
+            </div>
+
+            <fieldset className="space-y-2.5">
+              <legend className="font-hand text-sm font-bold text-ink">
+                专属笔迹墨水色：
+              </legend>
+              <div className="flex flex-wrap items-center gap-2.5">
+                {STAMP_COLOR_SWATCHES.map((sw) => {
+                  const active = inkDraft.toLowerCase() === sw.color.toLowerCase();
+                  return (
+                    <button
+                      key={sw.color}
+                      type="button"
+                      onClick={() => setInkDraft(sw.color)}
+                      aria-pressed={active}
+                      className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xs border px-2.5 py-1 font-hand text-xs transition-transform active:scale-95 ${
+                        active
+                          ? 'border-ink bg-hi/70 font-bold text-ink'
+                          : 'border-line-soft bg-slip text-ink-soft hover:text-ink'
+                      }`}
+                    >
+                      <span
+                        style={{ backgroundColor: sw.color }}
+                        className="size-3.5 rounded-full border border-ink/20"
+                      />
+                      <span>{sw.name}</span>
+                    </button>
+                  );
+                })}
+                <label className="relative inline-flex cursor-pointer items-center gap-1 rounded-xs border border-line-soft bg-slip px-2.5 py-1 font-hand text-xs text-ink-soft hover:text-ink">
+                  <Icon name="palette" size={13} />
+                  <span>自选颜色</span>
+                  <input
+                    type="color"
+                    aria-label="自定义墨水颜色"
+                    value={inkDraft}
+                    onChange={(e) => setInkDraft(e.target.value)}
+                    className="absolute inset-0 cursor-pointer opacity-0"
+                  />
+                </label>
+              </div>
+            </fieldset>
+
+            <Paper
+              stock="slip"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              seed="persona-live-preview"
+              className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 font-hand text-sm"
+            >
+              <span className="text-xs text-ink-muted">署名预览：</span>
+              <span style={{ color: inkDraft }} className="font-bold">
+                ✓ {nickDraft.trim() || resolvedPersona.nickname} 已勾
+              </span>
+            </Paper>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <Button type="submit" variant="default" size="default" seed="save-persona-btn">
+                <Icon name="save" size={15} />
+                保存用户名
+              </Button>
+            </div>
+          </form>
+        </Paper>
       )}
 
       {subPage === 'server' && (
@@ -775,9 +979,9 @@ export function SettingsWorkspace({
                       if (Capacitor.isNativePlatform()) {
                         await startAndroidAlarmNotification({
                           alarmKey: 'preview-test',
-                          sheetId: currentSheet.id,
+                          sheetId: currentSheet?.id ?? '',
                           title: '落纸 · 到期闹铃试听中',
-                          body: `示例提醒：「${currentSheet.title}」即将截止（可在通知栏直接点停止响铃）`,
+                          body: `示例提醒：「${currentSheet?.title?.trim() || '待办便签'}」即将截止（可在通知栏直接点停止响铃）`,
                           timeoutMs: 8000,
                         });
                       } else {
@@ -1178,47 +1382,58 @@ export function SettingsWorkspace({
               分享隐私预览
             </IndexCardTitle>
             <Badge variant="outline" size="sm" seed="audit-ch-badge">
-              {currentSheet.stock === 'confidential_kraft'
+              {currentSheet?.stock === 'confidential_kraft'
                 ? '机密牛皮纸 · 仅存本机'
                 : '被黑胶带遮住的文字不会对外发送'}
             </Badge>
           </IndexCardHeader>
 
           <IndexCardContent className="space-y-4">
-            <div>
-              <h2 className="font-hand text-sm font-bold text-ink">
-                当前便签「{currentSheet.title}」对外分享时别人能看到的内容：
-              </h2>
-              <Paper
-                stock="slip"
-                rules="none"
-                edge={{ bottom: 'torn' }}
-                shadow="slip"
-                tilt={false}
-                seed="audit-readable-preview"
-                className="mt-2 space-y-2 p-4 pb-5 font-hand text-sm text-ink"
-              >
-                <div className="font-script text-lg font-bold">{strippedSheetObj.title}</div>
-                {strippedSheetObj.blocks.map((b) => {
-                  if (b.type === 'polaroid') {
+            {!currentSheet || !strippedSheetObj ? (
+              <p className="font-hand text-sm text-ink-soft">
+                当前还没有便签。创建便签后，可在此直观预览对外分享时别人能看到的内容。
+              </p>
+            ) : (
+              <div>
+                <h2 className="font-hand text-sm font-bold text-ink">
+                  当前便签「{currentSheet.title.trim() || '无标题便签'}」对外分享时别人能看到的内容：
+                </h2>
+                <Paper
+                  stock="slip"
+                  rules="none"
+                  edge={{ bottom: 'torn' }}
+                  shadow="slip"
+                  tilt={false}
+                  seed="audit-readable-preview"
+                  className="mt-2 space-y-2 p-4 pb-5 font-hand text-sm text-ink"
+                >
+                  <div className="font-script text-lg font-bold">
+                    {strippedSheetObj.title.trim() || '无标题便签'}
+                  </div>
+                  {strippedSheetObj.blocks.length === 0 && (
+                    <div className="text-xs text-ink-muted">（暂无内容条目）</div>
+                  )}
+                  {strippedSheetObj.blocks.map((b) => {
+                    if (b.type === 'polaroid') {
+                      return (
+                        <div key={b.id} className="text-xs text-ink-soft">
+                          [插图{b.image?.caption ? `：${b.image.caption}` : ''} · 涂抹遮挡处将永久覆盖]
+                        </div>
+                      );
+                    }
+                    const line = (b.spans ?? [])
+                      .map((sp) => (sp.kind === 'redacted' || sp.masked ? '████（已隐去）' : sp.text ?? ''))
+                      .join('');
+                    if (!line) return null;
                     return (
-                      <div key={b.id} className="text-xs text-ink-soft">
-                        [插图{b.image?.caption ? `：${b.image.caption}` : ''} · 涂抹遮挡处将永久覆盖]
+                      <div key={b.id} className="leading-6">
+                        {b.type === 'todo' ? `□ ${line}` : line}
                       </div>
                     );
-                  }
-                  const line = (b.spans ?? [])
-                    .map((sp) => (sp.kind === 'redacted' || sp.masked ? '████（已隐去）' : sp.text ?? ''))
-                    .join('');
-                  if (!line) return null;
-                  return (
-                    <div key={b.id} className="leading-6">
-                      {b.type === 'todo' ? `□ ${line}` : line}
-                    </div>
-                  );
-                })}
-              </Paper>
-            </div>
+                  })}
+                </Paper>
+              </div>
+            )}
 
             {lastAudit && (
               <div>
@@ -1253,15 +1468,36 @@ export function SettingsWorkspace({
           seed="sheet-settings-data"
           className="space-y-5 px-6 pt-8 pb-9 sm:px-9"
         >
+          <input
+            ref={backupFileInputRef}
+            type="file"
+            accept=".json,application/json"
+            onChange={handleImportBackupFile}
+            className="hidden"
+          />
+
           <header>
             <h1 className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink">
               <Icon name="archive" size={22} className="text-ink" />
               本地备份与恢复
             </h1>
             <p className="mt-1 font-hand text-sm text-ink-soft">
-              日常便签默认保存在你的设备本地，你可以随时导出备份文件留存。
+              日常便签默认保存在你的设备本地，可随时导出备份文件留存或从备份文件恢复。
             </p>
           </header>
+
+          {backupFeedback && (
+            <Paper
+              stock="sticky-green"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              role="status"
+              className="px-3.5 py-2 font-hand text-xs font-bold text-ink"
+            >
+              {backupFeedback}
+            </Paper>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-dashed border-pencil-mark pb-4">
             <div>
@@ -1276,6 +1512,7 @@ export function SettingsWorkspace({
               type="button"
               variant="default"
               size="default"
+              disabled={sheets.length === 0}
               seed="export-json-backup"
               onClick={handleExportBackupJson}
             >
@@ -1284,52 +1521,77 @@ export function SettingsWorkspace({
             </Button>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-dashed border-pencil-mark pb-4">
             <div>
               <div className="font-hand text-base font-bold text-ink">
-                恢复初始示例便签
+                从备份文件导入恢复
               </div>
               <div className="font-hand text-xs text-ink-soft">
-                重置为最初的宿舍采买、项目分工、读书随笔与机密牛皮纸示例
+                选择之前导出的 JSON 备份文件恢复便签
               </div>
             </div>
-            {!confirmReset ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                seed="ask-reset-demo"
-                onClick={() => setConfirmReset(true)}
-              >
-                <Icon name="rotate-ccw-clock" size={14} />
-                恢复示例便签
-              </Button>
-            ) : (
-              <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="default"
+              seed="import-json-backup"
+              onClick={() => backupFileInputRef.current?.click()}
+            >
+              <Icon name="folder-open" size={15} />
+              选择备份文件
+            </Button>
+          </div>
+
+          {sheets.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div>
+                <div className="font-hand text-base font-bold text-ink">
+                  清空本机全部便签
+                </div>
+                <div className="font-hand text-xs text-ink-soft">
+                  清除当前保存在设备本地的所有便签（建议先导出备份）
+                </div>
+              </div>
+              {!confirmClearAll ? (
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => setConfirmReset(false)}
-                >
-                  取消
-                </Button>
-                <Button
-                  type="button"
-                  variant="destructive"
+                  variant="outline"
                   size="sm"
-                  seed="confirm-reset-demo"
-                  onClick={() => {
-                    onResetDemoSheets();
-                    setConfirmReset(false);
-                  }}
+                  seed="ask-clear-all"
+                  onClick={() => setConfirmClearAll(true)}
+                  className="text-red"
                 >
                   <Icon name="trash" size={14} />
-                  确认恢复
+                  清空本地便签
                 </Button>
-              </div>
-            )}
-          </div>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setConfirmClearAll(false)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    seed="confirm-clear-all"
+                    onClick={() => {
+                      onClearAllSheets();
+                      setConfirmClearAll(false);
+                      setBackupFeedback('已清空本机全部便签');
+                    }}
+                  >
+                    <Icon name="trash" size={14} />
+                    确认清空
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
         </Paper>
       )}
 
@@ -1361,9 +1623,11 @@ export function SettingsWorkspace({
             <dl className="mt-5 grid grid-cols-1 gap-x-6 gap-y-2.5 border-t border-dashed border-pencil-mark pt-4 font-hand text-sm sm:grid-cols-2">
               <div className="flex items-baseline justify-between gap-2">
                 <dt className="font-bold text-ink">当前版本</dt>
-                <dd className="ll-num text-ink-soft">
-                  v{APP_VERSION}（{Capacitor.isNativePlatform() ? 'Android 客户端' : '网页工作台'}）
-                </dd>
+                <dd className="ll-num text-ink-soft">v{APP_VERSION}</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="font-bold text-ink">数据存储</dt>
+                <dd className="text-ink-soft">默认保存在本机</dd>
               </div>
               <div className="flex items-baseline justify-between gap-2">
                 <dt className="font-bold text-ink">开源许可</dt>
@@ -1381,10 +1645,6 @@ export function SettingsWorkspace({
                     {GITHUB_REPO_SLUG}
                   </a>
                 </dd>
-              </div>
-              <div className="flex items-baseline justify-between gap-2">
-                <dt className="font-bold text-ink">官方镜像</dt>
-                <dd className="truncate font-mono text-xs text-ink-soft">{GHCR_IMAGE_REF}</dd>
               </div>
             </dl>
           </Paper>
@@ -1426,28 +1686,48 @@ export function SettingsWorkspace({
                     }
                   />
                   <span>
-                    {updateState.message}
+                    {checkingUpdate && !updateState.latestNote
+                      ? '正在从仓库获取最新版本说明…'
+                      : updateState.message}
                     {updateState.checkedAt ? `（检查于 ${updateState.checkedAt}）` : ''}
                   </span>
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {updateState.status === 'update_available' && updateState.latestNote?.htmlUrl && (
-                  <Button asChild variant="outline" size="sm" seed="open-release-link">
-                    <a
-                      href={updateState.latestNote.apkDownloadUrl || updateState.latestNote.htmlUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
+                {updateState.status === 'update_available' && updateState.latestNote && (
+                  Capacitor.isNativePlatform() &&
+                  updateState.latestNote.apkDownloadUrl &&
+                  onStartBackgroundUpdate ? (
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      disabled={updateProgress?.status === 'downloading'}
+                      seed="start-bg-apk-update"
+                      onClick={() => onStartBackgroundUpdate(updateState.latestNote!)}
                     >
                       <Icon name="download" size={14} />
-                      下载 {updateState.latestNote.version}
-                    </a>
-                  </Button>
+                      {updateProgress?.status === 'downloading'
+                        ? `下载中 ${updateProgress.percent}%`
+                        : `下载并安装 ${updateState.latestNote.version}`}
+                    </Button>
+                  ) : (
+                    <Button asChild variant="default" size="sm" seed="open-release-link">
+                      <a
+                        href={updateState.latestNote.apkDownloadUrl || updateState.latestNote.htmlUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        <Icon name="download" size={14} />
+                        下载 {updateState.latestNote.version}
+                      </a>
+                    </Button>
+                  )
                 )}
                 <Button
                   type="button"
-                  variant="default"
+                  variant={updateState.status === 'update_available' ? 'outline' : 'default'}
                   size="sm"
                   disabled={checkingUpdate}
                   seed="btn-check-release-update"
@@ -1458,42 +1738,57 @@ export function SettingsWorkspace({
                     size={14}
                     className={checkingUpdate ? 'animate-spin' : ''}
                   />
-                  {checkingUpdate ? '正在检查…' : '检查版本更新'}
+                  {checkingUpdate ? '正在获取…' : '检查版本更新'}
                 </Button>
               </div>
             </div>
 
-            {(() => {
-              const activeNote = updateState.latestNote ?? BUILTIN_RELEASE_NOTES[0];
-              return (
-                <article className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="default" size="sm" seed={`ver:${activeNote.version}`}>
-                        {activeNote.version}
-                      </Badge>
-                      <Badge variant="outline" size="sm" seed={`ch:${activeNote.channel}`}>
-                        {activeNote.channel === 'stable' ? '正式版' : '预览版'}
-                      </Badge>
-                    </div>
-                    <span className="ll-num font-hand text-xs text-ink-muted">
-                      发布日期：{activeNote.publishedAt}
-                    </span>
+            {updateState.latestNote ? (
+              <article className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="default" size="sm" seed={`ver:${updateState.latestNote.version}`}>
+                      {updateState.latestNote.version}
+                    </Badge>
+                    <Badge variant="outline" size="sm" seed={`ch:${updateState.latestNote.channel}`}>
+                      {updateState.latestNote.channel === 'stable' ? '正式版' : '预览版'}
+                    </Badge>
+                    {updateState.latestNote.apkSizeBytes ? (
+                      <span className="ll-num text-xs text-ink-muted">
+                        {formatByteSize(updateState.latestNote.apkSizeBytes)}
+                      </span>
+                    ) : null}
                   </div>
+                  <span className="ll-num font-hand text-xs text-ink-muted">
+                    发布日期：{updateState.latestNote.publishedAt}
+                  </span>
+                </div>
 
-                  <Paper
-                    stock="slip"
-                    rules="none"
-                    shadow="slip"
-                    tilt={false}
-                    seed={`md-release-note:${activeNote.version}`}
-                    className="px-4 py-3.5 sm:px-5"
-                  >
-                    <PaperMarkdown markdown={activeNote.markdown} />
-                  </Paper>
-                </article>
-              );
-            })()}
+                <Paper
+                  stock="slip"
+                  rules="none"
+                  shadow="slip"
+                  tilt={false}
+                  seed={`md-release-note:${updateState.latestNote.version}`}
+                  className="px-4 py-3.5 sm:px-5"
+                >
+                  <PaperMarkdown markdown={updateState.latestNote.markdown} />
+                </Paper>
+              </article>
+            ) : (
+              <Paper
+                stock="slip"
+                rules="none"
+                shadow="slip"
+                tilt={false}
+                seed="md-release-loading"
+                className="px-4 py-6 text-center font-hand text-sm text-ink-soft"
+              >
+                {checkingUpdate
+                  ? '正在从 GitHub 仓库拉取最新版本的更新说明…'
+                  : '暂未获取到仓库发行说明，点击右上角「检查版本更新」即可重新拉取。'}
+              </Paper>
+            )}
           </Paper>
 
           <IndexCard

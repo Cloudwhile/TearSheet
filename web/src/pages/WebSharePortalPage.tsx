@@ -1,0 +1,577 @@
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { QRCodeCanvas } from 'qrcode.react';
+import type { Block, TearSheet } from '@/types/sheet';
+import { sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
+import { parseRelayShareLink } from '@/lib/native/backendOrigin';
+import {
+  destroyRelaySheet,
+  formatRemainingRelayDuration,
+} from '@/lib/relay/relayClient';
+import { TearSheetLogo } from '@/components/common/TearSheetLogo';
+import { SheetCanvas } from '@/components/sheet/SheetCanvas';
+import { TearShareModal } from '@/components/share/TearShareModal';
+import { Desk } from '@/components/ui/desk';
+import { Paper } from '@/components/ui/paper';
+import { IndexCard, IndexCardContent, IndexCardHeader, IndexCardTitle } from '@/components/ui/index-card';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Icon } from '@/components/ui/icon';
+
+const WEB_DRAFT_STORAGE_KEY = 'tearsheet_web_compose_draft_v1';
+const WEB_PUBLISHED_LINKS_KEY = 'tearsheet_web_published_links_v1';
+
+interface SavedPublishedLink {
+  shortId: string;
+  title: string;
+  shareUrl: string;
+  expiresAt: number;
+  hasPassword?: boolean;
+  ownerToken?: string;
+  createdAt: number;
+}
+
+function createCleanEmptyDraft(): TearSheet {
+  const now = Date.now();
+  return {
+    id: `web_draft_${now.toString(36)}`,
+    seed: Math.floor(Math.random() * 899999) + 100000,
+    title: '',
+    subtitle: '',
+    sheetKind: 'checklist',
+    stock: 'lined',
+    headerStamp: null,
+    stickers: [],
+    blocks: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function loadSavedWebDraft(): TearSheet {
+  try {
+    const raw = localStorage.getItem(WEB_DRAFT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as TearSheet;
+      if (parsed && typeof parsed.id === 'string' && Array.isArray(parsed.blocks)) {
+        // Never allow confidential_kraft on web link-publishing portal
+        return {
+          ...parsed,
+          stock: parsed.stock === 'confidential_kraft' ? 'lined' : parsed.stock,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return createCleanEmptyDraft();
+}
+
+function loadActivePublishedLinks(now = Date.now()): SavedPublishedLink[] {
+  try {
+    const raw = localStorage.getItem(WEB_PUBLISHED_LINKS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as SavedPublishedLink[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((item) => item && item.shortId && item.expiresAt > now);
+  } catch {
+    return [];
+  }
+}
+
+function savePublishedLinks(items: SavedPublishedLink[]): void {
+  try {
+    localStorage.setItem(WEB_PUBLISHED_LINKS_KEY, JSON.stringify(items.slice(0, 20)));
+  } catch {
+    // ignore
+  }
+}
+
+interface WebSharePortalPageProps {
+  onOpenCollabShortId: (shortId: string) => void;
+}
+
+export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPageProps) {
+  const joinLinkInputId = useId();
+  const [draft, setDraft] = useState<TearSheet>(loadSavedWebDraft);
+  const [publishedLinks, setPublishedLinks] = useState<SavedPublishedLink[]>(() =>
+    loadActivePublishedLinks(),
+  );
+  const [joinLinkText, setJoinLinkText] = useState('');
+  const [joinError, setJoinError] = useState<string | null>(null);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [tearingAnim, setTearingAnim] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [qrPreviewLink, setQrPreviewLink] = useState<SavedPublishedLink | null>(null);
+  const [undoDelete, setUndoDelete] = useState<Block | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!undoDelete) return;
+    const timer = setTimeout(() => setUndoDelete(null), 4500);
+    return () => clearTimeout(timer);
+  }, [undoDelete]);
+
+  useEffect(() => {
+    if (!joinError) return;
+    const timer = setTimeout(() => setJoinError(null), 4500);
+    return () => clearTimeout(timer);
+  }, [joinError]);
+
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const latestDraftRef = useRef<TearSheet>(draft);
+  latestDraftRef.current = draft;
+  const draftDirtyRef = useRef(false);
+
+  // Debounced local persistence of the web compose draft + immediate flush on tab hide
+  useEffect(() => {
+    draftDirtyRef.current = true;
+    const timer = setTimeout(() => {
+      draftDirtyRef.current = false;
+      try {
+        localStorage.setItem(WEB_DRAFT_STORAGE_KEY, JSON.stringify(latestDraftRef.current));
+      } catch {
+        // ignore
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  useEffect(() => {
+    const flush = () => {
+      if (!draftDirtyRef.current) return;
+      draftDirtyRef.current = false;
+      try {
+        localStorage.setItem(WEB_DRAFT_STORAGE_KEY, JSON.stringify(latestDraftRef.current));
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('pagehide', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      flush();
+    };
+  }, []);
+
+  // Prune expired published share links automatically
+  useEffect(() => {
+    if (publishedLinks.length === 0) return;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      setPublishedLinks((prev) => {
+        const alive = prev.filter((l) => l.expiresAt > now);
+        if (alive.length !== prev.length) {
+          savePublishedLinks(alive);
+        }
+        return alive;
+      });
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [publishedLinks.length]);
+
+  const handleUpdateDraft = useCallback((updater: (prev: TearSheet) => TearSheet) => {
+    setDraft((prev) => updater(prev));
+  }, []);
+
+  const handlePickPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const clean = await sanitizeImageToWebP(file);
+    setDraft((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      blocks: [
+        ...prev.blocks,
+        {
+          id: `pol_${Date.now().toString(36)}`,
+          type: 'polaroid',
+          image: {
+            localDataUrl: clean.dataUrl,
+            width: clean.width,
+            height: clean.height,
+            caption: '',
+            filter: 'normal',
+            washiColor: 'amber',
+            masks: [],
+          },
+        },
+      ],
+    }));
+  };
+
+  const triggerPublishModal = () => {
+    if (draft.tornAt || draft.shareMeta) {
+      setShareModalOpen(true);
+      return;
+    }
+    setTearingAnim(true);
+    setDraft((prev) => ({ ...prev, tornAt: Date.now(), updatedAt: Date.now() }));
+    setTimeout(() => {
+      setTearingAnim(false);
+      setShareModalOpen(true);
+    }, 480);
+  };
+
+  const handleResetBlankDraft = () => {
+    const fresh = createCleanEmptyDraft();
+    setDraft(fresh);
+    setUndoDelete(null);
+    try {
+      localStorage.setItem(WEB_DRAFT_STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleJoinSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = joinLinkText.trim();
+    if (!cleaned) return;
+    const parsed = parseRelayShareLink(cleaned);
+    if (parsed) {
+      setJoinError(null);
+      setJoinLinkText('');
+      onOpenCollabShortId(parsed.shortId);
+      return;
+    }
+    if (/^[a-zA-Z0-9_-]{4,40}$/.test(cleaned)) {
+      setJoinError(null);
+      setJoinLinkText('');
+      onOpenCollabShortId(cleaned);
+      return;
+    }
+    setJoinError('未识别到有效的分享链接或短码，请核对后重试');
+  };
+
+  const handleRevokePublished = async (item: SavedPublishedLink) => {
+    if (item.ownerToken) {
+      await destroyRelaySheet(item.shortId, item.ownerToken).catch(() => {});
+    }
+    setPublishedLinks((prev) => {
+      const next = prev.filter((l) => l.shortId !== item.shortId);
+      savePublishedLinks(next);
+      return next;
+    });
+    if (draft.shareMeta?.shortId === item.shortId) {
+      setDraft((prev) => ({ ...prev, shareMeta: null }));
+    }
+  };
+
+  const hasAnyDraftContent = Boolean(draft.title.trim() || draft.subtitle?.trim() || draft.blocks.length > 0);
+
+  return (
+    <Desk
+      as="div"
+      objects={false}
+      seed="tearsheet-web-relay-portal"
+      className="min-h-dvh px-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-14 sm:px-6"
+    >
+      <input
+        ref={photoInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handlePickPhoto}
+        className="hidden"
+      />
+
+      {/* Top Web Portal Header: Brand + Publish Trigger */}
+      <Paper
+        as="header"
+        stock="paper"
+        rules="none"
+        edge={{ bottom: 'torn' }}
+        shadow="slip"
+        tilt={false}
+        seed="web-portal-topbar"
+        className="mx-auto mb-5 flex max-w-2xl flex-wrap items-center justify-between gap-3 px-4 pt-3 pb-3.5 sm:px-5"
+      >
+        <TearSheetLogo
+          variant="compact"
+          subtitle="在线分享发布 · 限时实时协作"
+        />
+
+        <div className="flex items-center gap-2">
+          {hasAnyDraftContent && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              seed="web-clear-draft"
+              onClick={handleResetBlankDraft}
+              className="min-h-9 text-xs text-ink-soft"
+            >
+              <Icon name="plus" size={14} />
+              清空重写
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="default"
+            size="default"
+            seed="web-publish-btn"
+            onClick={triggerPublishModal}
+            className="min-h-10"
+          >
+            <Icon name="scissors" size={15} />
+            生成分享链接
+          </Button>
+        </div>
+      </Paper>
+
+      <main className="mx-auto max-w-2xl space-y-5">
+        {/* Quick Open / Forward Existing Share Link */}
+        <Paper
+          stock="slip"
+          rules="none"
+          shadow="slip"
+          tilt={false}
+          seed="web-join-link-bar"
+          className="px-4 py-3"
+        >
+          <form onSubmit={handleJoinSubmit} className="flex flex-wrap items-center gap-2">
+            <label htmlFor={joinLinkInputId} className="sr-only">
+              输入分享链接或短码打开协作单
+            </label>
+            <Input
+              id={joinLinkInputId}
+              type="text"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              seed="web-join-link-in"
+              value={joinLinkText}
+              onChange={(e) => {
+                setJoinLinkText(e.target.value);
+                if (joinError) setJoinError(null);
+              }}
+              placeholder="粘贴好友发来的分享链接或短码，直接进入协作…"
+              className="min-w-[13rem] flex-1 text-sm"
+            />
+            <Button
+              type="submit"
+              variant="secondary"
+              size="default"
+              disabled={!joinLinkText.trim()}
+              seed="web-join-link-go"
+              className="min-h-10"
+            >
+              <Icon name="arrow-up-right" size={15} />
+              打开协作单
+            </Button>
+          </form>
+          {joinError && (
+            <p role="alert" className="mt-1.5 font-hand text-xs font-bold text-red">
+              {joinError}
+            </p>
+          )}
+        </Paper>
+
+        {undoDelete && (
+          <Paper
+            stock="sticky-yellow"
+            rules="none"
+            shadow="slip"
+            tilt={false}
+            role="status"
+            className="flex items-center justify-between gap-2 px-3.5 py-2 font-hand text-xs font-bold text-ink"
+          >
+            <span>已删除一条内容</span>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const restored = undoDelete;
+                  setUndoDelete(null);
+                  setDraft((prev) => ({
+                    ...prev,
+                    updatedAt: Date.now(),
+                    blocks: [...prev.blocks, restored],
+                  }));
+                }}
+              >
+                <Icon name="undo-2" size={12} />
+                撤回恢复
+              </Button>
+              <button
+                type="button"
+                onClick={() => setUndoDelete(null)}
+                className="cursor-pointer px-1 text-ink-soft hover:text-ink"
+              >
+                关闭
+              </button>
+            </div>
+          </Paper>
+        )}
+
+        {/* Compose Sheet for Link Publishing (auto-saved locally in browser) */}
+        <SheetCanvas
+          sheet={draft}
+          mode="owner"
+          allowConfidentialStock={false}
+          tearingAnim={tearingAnim}
+          onUpdateSheet={handleUpdateDraft}
+          onRequestTearShare={triggerPublishModal}
+          onRequestAddPhoto={() => photoInputRef.current?.click()}
+          onUndoableDelete={(b) => setUndoDelete(b)}
+        />
+
+        {/* Locally Saved Active Published Links (Forward / Copy / Open / Revoke) */}
+        {publishedLinks.length > 0 && (
+          <IndexCard
+            as="section"
+            hole={false}
+            flag="sky"
+            stack={1}
+            tilt={0.1}
+            seed="web-published-links"
+            className="min-h-0 max-w-none space-y-3 px-4 pt-3.5 pb-5 text-sm leading-6 sm:px-5"
+          >
+            <IndexCardHeader className="h-auto pb-0.5">
+              <IndexCardTitle className="flex items-center gap-2 text-[1.35rem]">
+                <Icon name="link" size={17} className="text-ink-you" />
+                本机已发布的有效链接
+              </IndexCardTitle>
+              <Badge variant="outline" size="sm" seed="pub-cnt">
+                到期自动清除
+              </Badge>
+            </IndexCardHeader>
+
+            <IndexCardContent className="space-y-2.5">
+              {publishedLinks.map((item) => (
+                <Paper
+                  key={item.shortId}
+                  stock="slip"
+                  rules="none"
+                  shadow="slip"
+                  tilt={false}
+                  seed={`pub-row:${item.shortId}`}
+                  className="space-y-2 px-3.5 py-2.5 font-hand text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-sm font-bold text-ink">
+                        {item.title || '无标题分享单'}
+                      </span>
+                      {item.hasPassword && (
+                        <Badge variant="default" size="sm" seed={`pwd:${item.shortId}`}>
+                          <Icon name="lock" size={10} />
+                          密码保护
+                        </Badge>
+                      )}
+                    </div>
+                    <span className="ll-num rounded-xs bg-hi/70 px-2 py-0.5 font-bold text-ink">
+                      剩余 {formatRemainingRelayDuration(item.expiresAt, nowTick)} 销毁
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <code className="min-w-0 flex-1 truncate rounded-xs bg-paper-shade/70 px-2 py-1 font-mono text-[11px] text-ink-soft">
+                      {item.shareUrl}
+                    </code>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="default"
+                        size="xs"
+                        seed={`cp:${item.shortId}`}
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(item.shareUrl).catch(() => {});
+                          setCopiedId(item.shortId);
+                          setTimeout(() => setCopiedId(null), 1800);
+                        }}
+                      >
+                        <Icon name={copiedId === item.shortId ? 'check' : 'copy'} size={12} />
+                        {copiedId === item.shortId ? '已复制' : '复制转发'}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        seed={`qr:${item.shortId}`}
+                        onClick={() =>
+                          setQrPreviewLink((prev) =>
+                            prev?.shortId === item.shortId ? null : item,
+                          )
+                        }
+                      >
+                        二维码
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        seed={`go:${item.shortId}`}
+                        onClick={() => onOpenCollabShortId(item.shortId)}
+                      >
+                        进入协作
+                      </Button>
+                      {item.ownerToken && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          seed={`rev:${item.shortId}`}
+                          onClick={() => void handleRevokePublished(item)}
+                          className="text-red"
+                        >
+                          销毁
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {qrPreviewLink?.shortId === item.shortId && (
+                    <div className="flex justify-center pt-1.5">
+                      <Paper
+                        stock="photo"
+                        rules="none"
+                        shadow="slip"
+                        tilt={false}
+                        className="inline-flex flex-col items-center gap-1 p-2.5"
+                      >
+                        <QRCodeCanvas value={item.shareUrl} size={116} level="M" />
+                        <span className="text-[11px] text-ink-muted">扫码即可打开协作并转发</span>
+                      </Paper>
+                    </div>
+                  )}
+                </Paper>
+              ))}
+            </IndexCardContent>
+          </IndexCard>
+        )}
+      </main>
+
+      <TearShareModal
+        open={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        sheet={draft}
+        onRequestAddPhoto={() => photoInputRef.current?.click()}
+        onOpenCollabShortId={onOpenCollabShortId}
+        onShareUpdated={(meta) => {
+          setDraft((prev) => ({ ...prev, shareMeta: meta }));
+          if (meta) {
+            setPublishedLinks((prev) => {
+              const entry: SavedPublishedLink = {
+                shortId: meta.shortId,
+                title: draft.title.trim() || '无标题分享单',
+                shareUrl: meta.shareUrl,
+                expiresAt: meta.expiresAt,
+                hasPassword: meta.hasPassword,
+                ownerToken: meta.ownerToken,
+                createdAt: Date.now(),
+              };
+              const deduped = [entry, ...prev.filter((p) => p.shortId !== meta.shortId)];
+              savePublishedLinks(deduped);
+              return deduped;
+            });
+          }
+        }}
+      />
+    </Desk>
+  );
+}
