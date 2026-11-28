@@ -9,25 +9,24 @@
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](./web/package.json)
 [![Android](https://img.shields.io/badge/Android-Capacitor_6-3DDC84?style=flat-square&logo=android&logoColor=white)](./android-app)
 
-**落纸（TearSheet）** 是一款端侧隐私优先的手绘纸感活页备忘与**限时图文中继（Relay）**系统，由 Android 客户端、Web 工作台与 Go 轻量中继服组成。日常活页与敏感原文 100% 留存本机；当用户撕下活页对外分享时，客户端按设定时限（快捷时长、跟随活页截止时间或精确指定时间）向中继服上传脱敏后的图片与文字，到达截止时间的瞬间由服务端精确计时器清零销毁全部图文与协作状态。全局采用开源字体 **霞鹜文楷（LXGW WenKai）** 与确定性种子（Seeded SVG）手绘笔迹渲染。
+**落纸（TearSheet）** 是一款隐私优先的手绘纸感活页便签与**限时在线分享协作（Relay）**工具，包含 Android 客户端、网页工作台与 Go 单体轻量服务端。日常便签保存在用户设备本地；当从顶端夹子撕下便签对外分享时，可自由设置**有效时长 / 截止时间**与可选**访问密码**，到达截止时间后服务端自动清空销毁全部图文与协作记录。全局采用开源字体 **霞鹜文楷（LXGW WenKai）** 与手绘纸墨视觉渲染。
 
 ---
 
 ## 核心特性
 
-- **端侧零明文防线**
-  - **入纸前置拦截**：在本机识别手机号、18 位身份证（`ISO 7064 Mod 11-2` 校验）、邮箱、学号、微信号、地址、取件码及本机自定义敏感词，替换为占位符并贴上手撕黑色隐私胶带。AI 排版仅支持本机离线规则解析或客户端直连自定义 API / 局域网 Ollama，绝不经中继服转发。
-  - **图像像素级脱敏**：在端侧通过 Canvas 重编码为无元数据 `WebP` 以物理剥离全部 EXIF 定位参数，并将涂抹黑胶带烧录至像素层。
-  - **机密牛皮纸离线保护**：切换为 `confidential_kraft` 纸张后，客户端与中继服同时拒绝一切上传请求。
-- **顶端单夹活页与限时图文中继（Relay）**
-  - **顶端夹子与撕页动效**：活页纸采用顶端居中夹子固定并从顶端向下撕下，为左右两侧腾出宽敞书写空间；支持导出高清长图或发起限时中继分享。
-  - **三步受控中继协议**：客户端先以自定义时限/截止时间向中继服申请会话（`POST /api/v1/relay/sessions`），随后逐张上传像素脱敏 `WebP` 图片（`POST /api/v1/relay/sessions/{id}/assets`）并提交物理脱敏后的文字结构（`PUT /api/v1/relay/sessions/{id}/sheet`）。
-  - **到点毫秒级彻底销毁**：中继服默认采用零外部依赖的内存+受控暂存目录运行（同时保留可选 PostgreSQL 存储实现）；到达客户端指定的截止时间后，自动覆写清零图片文件、清空内存/数据库记录，并通过 WebSocket 即时通知所有在线协作者失效。
-  - **免登录实时互动**：有效期内协作者打开链接无需注册即可勾选待办、加盖木柄橡胶印章，状态实时回流机主端与 Android 桌面小组件。
-- **手绘活页与双粒度提醒**
-  - 移动端活页夹采用自然散落叠放布局与两段式抽起动效；支持待办清单（长按拖拽排序、左滑撕除）与无复选框纯手写普通备忘录。
-  - 划选任意文字自动弹出悬浮工具栏调整字色、底色、字号、粗斜下划线与红笔圈画；支持整张活页与单条待办独立截止时间及提前 `X` 分钟桌铃提醒。
-  - 支持应用内一键将活页小组件固定至 Android 主屏幕，桌面直接勾选并通过 `WorkManager` 可靠同步。
+- **本地优先与隐私保护**
+  - **敏感信息自动遮挡**：自动识别手机号、身份证号、邮箱、学号、微信号、地址、取件码及自定义保护词，贴上黑色隐私胶带；对外分享时自动隐去被遮挡内容。
+  - **图片隐私清理与遮挡**：导入照片时自动清除拍摄位置信息，支持自然比例插图展示、手指框选涂抹遮挡、一键删除与撤回恢复。
+  - **机密牛皮纸模式**：切换为机密牛皮纸后，客户端与服务端均禁止任何在线上传。
+- **AI + 本地协同整理**
+  - 支持 **「AI + 本地协同」**、**「仅本地整理」** 与 **「仅 AI 整理」** 三种模式自由切换；未配置外部接口或离线时无缝使用本地整理。
+- **限时在线分享、密码保护与自定义印章**
+  - **限时自动销毁与可选访问密码**：生成在线分享链接时可设置到期时间与访问密码；到期瞬间自动覆写清零暂存图片与便签数据。
+  - **免登录勾选与自定义盖章**：同伴打开链接即可实时勾选待办、补充条目，支持预设木章及**自定义印章文字与任意印泥颜色**，状态实时同步回机主端与 Android 桌面小组件。
+- **循环闹铃提醒与桌面小组件**
+  - 整张便签与单条待办均可独立设定截止时间；到达提醒时间后闹铃持续循环播放，直到手动点击「停止响铃」或超时自动停下。
+  - 支持一键将活页小组件添加到 Android 主屏幕，在桌面直接打勾并双向同步。
 
 ---
 
@@ -36,33 +35,33 @@
 ```text
 TearSheet/
 ├── schema/                 # 落纸统一文档 JSON Schema (Draft 2020-12)
-├── server/                 # Go 1.24 轻量限时图文中继服 (默认内存零库，可选 PostgreSQL)
+├── server/                 # Go 1.24 单体限时中继服务端 (内置静态站点 + API + WebSocket)
 ├── web/                    # React 19 + TypeScript + Tailwind CSS v4 手绘活页前端
-├── android-app/            # Capacitor 6 Android 客户端、离线 OCR 插件与桌面小组件
-├── deploy/                 # Nginx 零日志反向代理与 WebSocket 转发配置
+├── android-app/            # Capacitor 6 Android 客户端、离线文字识别插件与桌面小组件
+├── deploy/nginx.conf       # 宿主机 Nginx HTTPS / WebSocket 反向代理参考配置片段
 ├── Dockerfile              # 多阶段跨架构构建镜像 (linux/amd64, linux/arm64)
-└── docker-compose.yml      # 零数据库默认一键编排栈 (含可选 postgres profile)
+└── docker-compose.yml      # 单容器零数据库默认编排 (含可选 postgres profile)
 ```
 
 ---
 
-## 快速部署（GHCR / Docker Compose）
+## 快速部署（单容器 + 宿主机 Nginx 反向代理）
 
-中继服默认无需安装任何数据库，单二进制或单容器开箱即用。预构建多架构镜像发布于：`ghcr.io/cloudwhile/tearsheet:latest`。
+`tearsheetd` 单个 Go 进程已同时承载前端静态页面、REST 接口、图片暂存与 WebSocket 同步，**容器内无需再额外运行 Nginx**，直接由服务器宿主机现有的 Nginx / Caddy 反代 `127.0.0.1:8787` 即可。
+
+### 1. 启动 `tearsheet-relay` 容器
 
 ```bash
-# 单容器零数据库直接启动中继服与 Web 工作台
+# 方式 A：docker run 单容器启动（默认仅绑定本机 127.0.0.1:8787 供宿主机 Nginx 反代）
 docker run -d \
   --name tearsheet-relay \
-  -p 8787:8787 \
+  --restart unless-stopped \
+  -p 127.0.0.1:8787:8787 \
+  -e PUBLIC_BASE_URL="https://note.example.com" \
   ghcr.io/cloudwhile/tearsheet:latest
-```
 
-使用 Docker Compose 启动 `tearsheet-relay` + `Nginx`（默认监听 `http://localhost:8080`）：
-
-```bash
-docker compose pull
-docker compose up -d
+# 方式 B：Docker Compose 启动
+PUBLIC_BASE_URL="https://note.example.com" docker compose up -d
 ```
 
 如需启用可选的 PostgreSQL 存储后端：
@@ -72,22 +71,28 @@ DATABASE_URL="postgres://tearsheet:tearsheet_secret@postgres:5432/tearsheet?sslm
   docker compose --profile postgres up -d
 ```
 
+### 2. 配置宿主机 Nginx 反代
+
+参考 [`deploy/nginx.conf`](./deploy/nginx.conf) 将域名反向代理至 `http://127.0.0.1:8787`（注意保留 `/api/v1/relay/` 或全局 `Upgrade` / `Connection` 头以支持 WebSocket 实时同步，并设置 `client_max_body_size 16m;` 以支持插图上传）。
+
+### 3. Android 客户端连接自建 Relay 服务
+
+部署完成后，Android 客户端可通过以下任一方式连接并使用你的服务端：
+
+1. **在设置页配置（推荐）**：打开 Android 客户端 → **「设置」→「在线分享服务」** → 输入你的域名（如 `https://note.example.com`）→ 点击 **「测试连接并保存」**。此后撕下分享与桌面小组件同步均会自动使用该服务器。
+2. **在撕下分享弹窗填写**：在任意便签点击「撕下分享」，直接在分享服务器地址栏输入域名，生成链接时会自动保存。
+3. **粘贴分享链接自动识别**：在「设置 → 在线分享服务」中粘贴任意该服务器生成的分享链接（或从其他应用将该链接分享给「落纸」），客户端会自动识别并保存该链接所属的服务器地址，同时在应用内直接打开协作页。
+4. **自行编译专属 APK 时固化默认地址**：构建前端时传入环境变量 `VITE_DEFAULT_SERVER_ORIGIN=https://note.example.com pnpm run build`，安装后无需手动填写即默认指向你的服务器。
+
 ---
 
 ## 本地开发
 
-### 环境要求
-
-- **Go** `1.24+`
-- **Node.js** `22+` 与 **pnpm** `10+`
-- **JDK** `21` 与 **Android SDK**（仅构建 Android APK 时需要）
-- **PostgreSQL** `15+`（可选，不配置 `DATABASE_URL` 时默认使用内存轻量中继）
-
-### 1. 启动限时中继服
+### 1. 启动服务端
 
 ```bash
 cd server
-go test -v -race ./...
+go test -v ./...
 go run ./cmd/tearsheetd
 ```
 
@@ -101,7 +106,7 @@ pnpm test --run
 pnpm dev
 ```
 
-浏览器访问 `http://localhost:5173`（`/api`、`/uploads` 与 WebSocket 自动代理至 `127.0.0.1:8787`）。
+浏览器访问 `http://localhost:5173`。
 
 ### 3. 构建 Android 客户端
 
@@ -121,11 +126,12 @@ cd android
 | 变量名 | 必填 | 默认值 | 说明 |
 | :--- | :---: | :--- | :--- |
 | `PORT_ADDR` | 否 | `:8787` | HTTP 与 WebSocket 监听地址 |
-| `DATA_DIR` | 否 | `./data` | 限时中继图片受控暂存目录（到期自动清零覆写并删除） |
-| `DATABASE_URL` | 否 | 空（内存轻量中继） | 可选 PostgreSQL 连接串；留空则以纯内存无库模式运行 |
+| `RELAY_BIND` | 否 | `127.0.0.1:8787` | `docker-compose.yml` 宿主机监听地址 |
+| `DATA_DIR` | 否 | `./data` | 限时分享图片暂存目录（到期自动覆写清零并删除） |
+| `DATABASE_URL` | 否 | 空（内存模式） | 可选 PostgreSQL 连接串；留空则以纯内存零外部依赖运行 |
 | `STATIC_DIR` | 否 | `../web/dist` | 前端构建产物目录 |
-| `PUBLIC_BASE_URL` | 否 | 自动按请求推导 | 生成限时中继短链时使用的外部基准域名 |
-| `CORS_ORIGIN` | 否 | `*` | 跨域访问控制响应头（供 Android 原生端中继请求使用） |
+| `PUBLIC_BASE_URL` | 否 | 自动按请求推导 | 生成分享链接时使用的外部公开域名（如 `https://note.example.com`） |
+| `CORS_ORIGIN` | 否 | `*` | 跨域访问控制响应头（供 Android 客户端直连使用） |
 
 ---
 

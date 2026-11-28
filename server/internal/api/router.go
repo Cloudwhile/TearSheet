@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -44,10 +45,11 @@ type ServerDeps struct {
 }
 
 type createRelaySessionRequest struct {
-	ExpiresAt        int64 `json:"expiresAt,omitempty"`
-	TTLSeconds       int   `json:"ttlSeconds,omitempty"`
-	TTLHours         int   `json:"ttlHours,omitempty"`
-	AllowGuestAppend bool  `json:"allowGuestAppend"`
+	ExpiresAt        int64  `json:"expiresAt,omitempty"`
+	TTLSeconds       int    `json:"ttlSeconds,omitempty"`
+	TTLHours         int    `json:"ttlHours,omitempty"`
+	Password         string `json:"password,omitempty"`
+	AllowGuestAppend bool   `json:"allowGuestAppend"`
 }
 
 type commitRelaySheetRequest struct {
@@ -59,6 +61,7 @@ type createShareRequest struct {
 	ExpiresAt        int64           `json:"expiresAt,omitempty"`
 	TTLSeconds       int             `json:"ttlSeconds,omitempty"`
 	TTLHours         int             `json:"ttlHours,omitempty"`
+	Password         string          `json:"password,omitempty"`
 	AllowGuestAppend bool            `json:"allowGuestAppend"`
 }
 
@@ -148,10 +151,17 @@ func NewRouter(deps ServerDeps) http.Handler {
 		uploadToken := "upl_" + model.RandomHex(16)
 		ownerToken := "own_" + model.RandomHex(16)
 
+		pwd := strings.TrimSpace(req.Password)
+		if len([]rune(pwd)) > 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "密码长度不能超过 64 个字符"})
+			return
+		}
+
 		sess, err := deps.Store.CreateRelaySession(r.Context(), store.CreateRelaySessionInput{
 			ShortID:          shortID,
 			UploadToken:      uploadToken,
 			OwnerToken:       ownerToken,
+			Password:         pwd,
 			AllowGuestAppend: req.AllowGuestAppend,
 			ExpiresAt:        expiresAt,
 		})
@@ -169,6 +179,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"uploadToken":      uploadToken,
 			"ownerToken":       ownerToken,
 			"allowGuestAppend": sess.AllowGuestAppend,
+			"hasPassword":      sess.HasPassword,
 			"expiresAt":        sess.ExpiresAt.UnixMilli(),
 			"uploadAssetUrl":   fmt.Sprintf("/api/v1/relay/sessions/%s/assets", sess.ShortID),
 			"commitSheetUrl":   fmt.Sprintf("/api/v1/relay/sessions/%s/sheet", sess.ShortID),
@@ -276,6 +287,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"shareUrl":         fmt.Sprintf("%s/s/%s", base, rec.ShortID),
 			"rev":              rec.Rev,
 			"allowGuestAppend": rec.AllowGuestAppend,
+			"hasPassword":      rec.HasPassword,
 			"expiresAt":        rec.ExpiresAt.UnixMilli(),
 			"sheet":            rec.Sheet,
 		})
@@ -296,6 +308,12 @@ func NewRouter(deps ServerDeps) http.Handler {
 			return
 		}
 
+		pwd := strings.TrimSpace(req.Password)
+		if len([]rune(pwd)) > 64 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "密码长度不能超过 64 个字符"})
+			return
+		}
+
 		shortID := model.RandomHex(5)
 		ownerToken := "own_" + model.RandomHex(16)
 
@@ -313,6 +331,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 		rec, err := deps.Store.CreateShare(r.Context(), store.CreateShareInput{
 			ShortID:          shortID,
 			OwnerToken:       ownerToken,
+			Password:         pwd,
 			Sheet:            req.Sheet,
 			AllowGuestAppend: req.AllowGuestAppend,
 			ExpiresAt:        expiresAt,
@@ -338,6 +357,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"ownerToken":       ownerToken,
 			"rev":              rec.Rev,
 			"allowGuestAppend": rec.AllowGuestAppend,
+			"hasPassword":      rec.HasPassword,
 			"expiresAt":        rec.ExpiresAt.UnixMilli(),
 			"sheet":            rec.Sheet,
 		})
@@ -352,9 +372,26 @@ func NewRouter(deps ServerDeps) http.Handler {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
 			return
 		}
+		if err := deps.Store.VerifyShareAccess(
+			r.Context(),
+			shortID,
+			r.Header.Get("X-Share-Password"),
+			r.Header.Get("X-Owner-Token"),
+		); err != nil {
+			if errors.Is(err, store.ErrInvalidPassword) {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"error":            "需要输入正确的访问密码",
+					"passwordRequired": true,
+					"shortId":          shortID,
+				})
+				return
+			}
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "这张便签已到期销毁，或已被分享者收回"})
+			return
+		}
 		rec, err := deps.Store.GetShare(r.Context(), shortID)
 		if err != nil {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "这张落纸已到达截止时间自动销毁，或已被机主撕毁"})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "这张便签已到期销毁，或已被分享者收回"})
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store, max-age=0")
@@ -362,6 +399,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			"shortId":          rec.ShortID,
 			"rev":              rec.Rev,
 			"allowGuestAppend": rec.AllowGuestAppend,
+			"hasPassword":      rec.HasPassword,
 			"expiresAt":        rec.ExpiresAt.UnixMilli(),
 			"sheet":            rec.Sheet,
 		})
@@ -374,6 +412,22 @@ func NewRouter(deps ServerDeps) http.Handler {
 		shortID := chi.URLParam(r, "shortId")
 		if !safeIDRegex.MatchString(shortID) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
+			return
+		}
+		if err := deps.Store.VerifyShareAccess(
+			r.Context(),
+			shortID,
+			r.Header.Get("X-Share-Password"),
+			r.Header.Get("X-Owner-Token"),
+		); err != nil {
+			if errors.Is(err, store.ErrInvalidPassword) {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{
+					"error":            "需要输入正确的访问密码",
+					"passwordRequired": true,
+				})
+				return
+			}
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet expired or destroyed"})
 			return
 		}
 		var op model.ShareOp
@@ -460,9 +514,25 @@ func NewRouter(deps ServerDeps) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if _, err := deps.Store.GetShare(r.Context(), shortID); err != nil {
+		accessKey, hasPwd, err := deps.Store.ShareAssetAccessKey(r.Context(), shortID)
+		if err != nil {
 			http.NotFound(w, r)
 			return
+		}
+		if hasPwd {
+			qKey := strings.TrimSpace(r.URL.Query().Get("k"))
+			keyMatch := len(qKey) == len(accessKey) && subtle.ConstantTimeCompare([]byte(qKey), []byte(accessKey)) == 1
+			if !keyMatch {
+				if vErr := deps.Store.VerifyShareAccess(
+					r.Context(),
+					shortID,
+					r.Header.Get("X-Share-Password"),
+					r.Header.Get("X-Owner-Token"),
+				); vErr != nil {
+					http.Error(w, "unauthorized", http.StatusUnauthorized)
+					return
+				}
+			}
 		}
 		fullPath := filepath.Join(deps.UploadsDir, shortID, fileName)
 		data, err := os.ReadFile(fullPath)

@@ -1,7 +1,7 @@
 import type { Block, PaperStock, Span, TearSheet } from '@/types/sheet';
 import { createSeededRng, seededTilt } from '@/lib/ink/seededInk';
 import { applyPaperScanPixels } from '@/lib/privacy/imageSanitizer';
-import { resolveRelayAssetUrl } from '@/lib/relay/relayClient';
+import { fetchRelayImageAsDataUrl } from '@/lib/relay/relayClient';
 
 interface StockPalette {
   paper: string;
@@ -204,7 +204,7 @@ export async function renderSheetToHighResPng(
   const loadedImages = new Map<string, HTMLImageElement>();
   for (const b of sheet.blocks) {
     if (b.type === 'polaroid' && b.image) {
-      const src = b.image.localDataUrl || resolveRelayAssetUrl(b.image.remoteUrl);
+      const src = b.image.localDataUrl || (await fetchRelayImageAsDataUrl(b.image.remoteUrl));
       if (src) {
         const img = await loadSameOriginImage(src);
         if (img) loadedImages.set(b.id, img);
@@ -235,7 +235,13 @@ export async function renderSheetToHighResPng(
       continue;
     }
     if (b.type === 'polaroid') {
-      const h = 320;
+      const loaded = loadedImages.get(b.id);
+      const iw = loaded?.naturalWidth || b.image?.width || 400;
+      const ih = loaded?.naturalHeight || b.image?.height || 300;
+      const vpW = 380;
+      const vpH = Math.max(150, Math.min(340, Math.round((vpW * ih) / Math.max(1, iw))));
+      const captionH = b.image?.caption?.trim() ? 32 : 8;
+      const h = vpH + 34 + captionH;
       blockLayouts.push({ block: b, lines: [], height: h });
       totalH += h + 18;
       continue;
@@ -309,11 +315,6 @@ export async function renderSheetToHighResPng(
       ctx.lineTo(sheetX + sheetW - 14, y);
       ctx.stroke();
     }
-    ctx.strokeStyle = pal.margin;
-    ctx.beginPath();
-    ctx.moveTo(sheetX + 36, sheetY + 12);
-    ctx.lineTo(sheetX + 36, sheetY + sheetH - 12);
-    ctx.stroke();
   } else if (sheet.stock === 'grid') {
     ctx.strokeStyle = pal.rule;
     ctx.lineWidth = 0.8;
@@ -341,16 +342,7 @@ export async function renderSheetToHighResPng(
   }
   ctx.restore();
 
-  // 4. Ripped binder hole craters already sculpted into left edge (subtle torn shadow accents)
-  for (let hy = sheetY + 38; hy < sheetY + sheetH - 36; hy += 48) {
-    ctx.beginPath();
-    ctx.arc(sheetX + 14, hy, 5.5, -Math.PI * 0.45, Math.PI * 0.45);
-    ctx.strokeStyle = 'rgba(60, 48, 36, 0.25)';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-  }
-
-  // 5. Title, Subtitle & Header Rubber Stamp
+  // 4. Title, Subtitle & Header Rubber Stamp
   let curY = sheetY + 56;
   ctx.fillStyle = pal.ink;
   ctx.font = `600 28px ${fontStack}`;
@@ -408,31 +400,34 @@ export async function renderSheetToHighResPng(
 
     if (b.type === 'polaroid' && b.image) {
       const img = loadedImages.get(b.id);
-      const cardW = 340;
-      const cardH = 286;
+      const iw = img?.naturalWidth || b.image.width || 400;
+      const ih = img?.naturalHeight || b.image.height || 300;
+      const vpW = 380;
+      const vpH = Math.max(150, Math.min(340, Math.round((vpW * ih) / Math.max(1, iw))));
+      const hasCap = Boolean(b.image.caption?.trim());
+      const cardW = vpW + 28;
+      const cardH = vpH + 28 + (hasCap ? 32 : 6);
       const cx = W / 2;
-      const cy = curY + cardH / 2 + 10;
+      const cy = curY + cardH / 2 + 8;
 
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.rotate((seededTilt(sheet.seed, b.id, 2.3) * Math.PI) / 180);
+      ctx.rotate((seededTilt(sheet.seed, b.id, 1.4) * Math.PI) / 180);
 
-      // Polaroid white frame
-      ctx.shadowColor = 'rgba(38, 30, 22, 0.2)';
-      ctx.shadowBlur = 12;
-      ctx.shadowOffsetY = 5;
+      // Taped photo card frame
+      ctx.shadowColor = 'rgba(38, 30, 22, 0.18)';
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 4;
       ctx.fillStyle = '#fffdf8';
       ctx.fillRect(-cardW / 2, -cardH / 2, cardW, cardH);
       ctx.shadowColor = 'transparent';
-      ctx.strokeStyle = 'rgba(80, 70, 58, 0.22)';
+      ctx.strokeStyle = 'rgba(80, 70, 58, 0.2)';
       ctx.strokeRect(-cardW / 2, -cardH / 2, cardW, cardH);
 
       // Photo viewport
-      const vpX = -cardW / 2 + 16;
-      const vpY = -cardH / 2 + 16;
-      const vpW = cardW - 32;
-      const vpH = cardH - 68;
-      ctx.fillStyle = '#ebe5d8';
+      const vpX = -cardW / 2 + 14;
+      const vpY = -cardH / 2 + 14;
+      ctx.fillStyle = '#f2ede2';
       ctx.fillRect(vpX, vpY, vpW, vpH);
 
       if (img) {
@@ -440,14 +435,13 @@ export async function renderSheetToHighResPng(
         off.width = vpW;
         off.height = vpH;
         const octx = off.getContext('2d')!;
-        const scale = Math.max(vpW / (img.naturalWidth || 1), vpH / (img.naturalHeight || 1));
-        const dw = (img.naturalWidth || vpW) * scale;
-        const dh = (img.naturalHeight || vpH) * scale;
+        const scale = Math.min(vpW / Math.max(1, iw), vpH / Math.max(1, ih));
+        const dw = iw * scale;
+        const dh = ih * scale;
         octx.drawImage(img, (vpW - dw) / 2, (vpH - dh) / 2, dw, dh);
         if (b.image.filter === 'paper_scan') {
           applyPaperScanPixels(octx, vpW, vpH);
         }
-        // Burn any unburned local masks onto export canvas too!
         for (const m of b.image.masks ?? []) {
           octx.fillStyle = '#191613';
           octx.fillRect(m.x * vpW, m.y * vpH, m.w * vpW, m.h * vpH);
@@ -455,16 +449,15 @@ export async function renderSheetToHighResPng(
         ctx.drawImage(off, vpX, vpY);
       }
 
-      // Washi tape strip on top of polaroid
-      ctx.fillStyle = 'rgba(244, 198, 118, 0.62)';
-      ctx.fillRect(-52, -cardH / 2 - 11, 104, 22);
+      // Washi tape strip on top of photo card
+      ctx.fillStyle = 'rgba(244, 198, 118, 0.65)';
+      ctx.fillRect(-48, -cardH / 2 - 10, 96, 20);
 
-      // Caption
-      if (b.image.caption) {
+      if (hasCap && b.image.caption) {
         ctx.fillStyle = pal.inkSoft;
         ctx.font = `400 15px ${fontStack}`;
         ctx.textAlign = 'center';
-        ctx.fillText(b.image.caption, 0, cardH / 2 - 20, vpW);
+        ctx.fillText(b.image.caption.trim(), 0, cardH / 2 - 14, vpW);
       }
       ctx.restore();
       curY += height + 18;
@@ -619,17 +612,17 @@ export async function renderSheetToHighResPng(
     ctx.drawImage(options.qrCanvas, W - padX - 88, footY + 14, 84, 84);
     ctx.fillStyle = pal.ink;
     ctx.font = `600 16px ${fontStack}`;
-    ctx.fillText('微信扫码 · 免登录实时勾选与盖章', padX + 10, footY + 44);
+    ctx.fillText('扫码打开 · 免登录同步勾选与盖章', padX + 10, footY + 44);
     ctx.fillStyle = pal.inkMuted;
     ctx.font = `400 13px ${fontStack}`;
-    ctx.fillText(`落纸 TearSheet · Seed #${sheet.seed} · 端侧已物理剔除隐私明文`, padX + 10, footY + 70);
+    ctx.fillText('落纸 TearSheet · 隐私信息已自动隐去', padX + 10, footY + 70);
   } else {
     ctx.fillStyle = pal.inkMuted;
     ctx.font = `400 13px ${fontStack}`;
     ctx.fillText(
       sheet.stock === 'confidential_kraft'
-        ? `落纸 TearSheet · 机密牛皮纸本地归档 · Seed #${sheet.seed}`
-        : `落纸 TearSheet · 手绘活页备忘录 · Seed #${sheet.seed}`,
+        ? '落纸 TearSheet · 机密牛皮纸便签'
+        : '落纸 TearSheet · 手绘活页便签',
       padX + 10,
       footY + 24,
     );

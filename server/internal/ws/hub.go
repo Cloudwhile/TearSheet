@@ -198,6 +198,19 @@ func (h *Hub) NotifyRevokedWithMessage(shortID string, message string) {
 }
 
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, shortID string) {
+	if err := h.store.VerifyShareAccess(
+		r.Context(),
+		shortID,
+		r.URL.Query().Get("pwd"),
+		r.URL.Query().Get("ownerToken"),
+	); err != nil {
+		if errors.Is(err, store.ErrInvalidPassword) {
+			http.Error(w, "password required", http.StatusUnauthorized)
+			return
+		}
+		http.Error(w, "share not found or expired", http.StatusNotFound)
+		return
+	}
 	rec, err := h.store.GetShare(r.Context(), shortID)
 	if err != nil {
 		http.Error(w, "share not found or expired", http.StatusNotFound)

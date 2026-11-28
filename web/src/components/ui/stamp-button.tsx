@@ -21,6 +21,7 @@ interface StampImpression {
   text?: string
   shape?: StampGen["shape"]
   ink?: StampInk
+  customColor?: string
   sub?: string
   ring?: string
   w?: number
@@ -107,7 +108,7 @@ function StampSurface({ className, children, ref, value, defaultValue, onValueCh
               name={i.name}
               text={i.text}
               shape={i.shape}
-              ink={i.ink}
+              ink={i.customColor ? "red" : i.ink}
               sub={i.sub}
               ring={i.ring}
               w={i.w}
@@ -117,7 +118,13 @@ function StampSurface({ className, children, ref, value, defaultValue, onValueCh
               dashed={i.dashed}
               seed={i.seed}
               className={cn("absolute", struck.current.has(keyOf(i)) && "animate-in duration-(--ll-dur-pop) ease-(--ll-ease-pop) fade-in-0 zoom-in-[1.7]")}
-              style={{ left: `${i.x * 100}%`, top: `${i.y * 100}%`, translate: "-50% -50%", rotate: `${i.turn}deg` }}
+              style={{
+                left: `${i.x * 100}%`,
+                top: `${i.y * 100}%`,
+                translate: "-50% -50%",
+                rotate: `${i.turn}deg`,
+                ...(i.customColor ? ({ "--ll-red": i.customColor } as React.CSSProperties) : {}),
+              }}
             />
           ))}
         </div>
@@ -142,6 +149,7 @@ type StampButtonProps = Omit<React.ComponentProps<"button">, "color"> & {
   text?: string
   shape?: StampGen["shape"]
   ink?: StampInk
+  customColor?: string
   sub?: string
   ring?: string
   w?: number
@@ -176,6 +184,7 @@ function StampButtonInner({
   text,
   shape,
   ink: inkProp,
+  customColor,
   sub,
   ring,
   w,
@@ -197,7 +206,7 @@ function StampButtonInner({
   const preset = stamp ? ((stickers as Record<string, StickerDef>)[stamp] as StampGen | undefined) : undefined
   const gen = preset && "gen" in preset && preset.gen === "stamp" ? preset : undefined
   const words = text ?? gen?.text ?? stamp ?? ""
-  const tone: StampInk = inkProp ?? (gen?.ink as StampInk | undefined) ?? "red"
+  const tone: StampInk = customColor ? "red" : inkProp ?? (gen?.ink as StampInk | undefined) ?? "red"
   const id = impressionId ?? stamp ?? text ?? "stamp"
   const { hostRef, hostProps, node } = useInk({ recipe: stampButtonRecipe, params: { ink: tone, disabled: !!disabled }, kind: "stamp-tool", seed })
   const Comp = asChild ? Slot.Root : "button"
@@ -212,7 +221,8 @@ function StampButtonInner({
       name: stamp,
       text,
       shape,
-      ink: inkProp,
+      ink: customColor ? "red" : inkProp,
+      customColor,
       sub,
       ring,
       w,
@@ -241,7 +251,12 @@ function StampButtonInner({
         "[&_svg:not(.absolute):not([class*='size-'])]:size-4 [&_svg]:pointer-events-none [&_svg]:shrink-0",
         className
       )}
-      style={{ height: STAMP_KNOB + 38, paddingTop: STAMP_KNOB, ...style }}
+      style={{
+        height: STAMP_KNOB + 38,
+        paddingTop: STAMP_KNOB,
+        ...(customColor ? ({ "--ll-red": customColor } as React.CSSProperties) : {}),
+        ...style,
+      }}
       {...props}
     >
       {node}

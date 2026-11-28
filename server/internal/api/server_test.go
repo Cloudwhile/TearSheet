@@ -594,3 +594,147 @@ func TestHighConcurrencyRelayOpsAndWebSocketSync(t *testing.T) {
 		})
 	}
 }
+
+func TestRelayPasswordProtectedShare(t *testing.T) {
+	for _, h := range buildHarnesses(t) {
+		t.Run(h.name, func(t *testing.T) {
+
+			sessBody, _ := json.Marshal(map[string]any{
+				"ttlSeconds":       60,
+				"password":         "6688",
+				"allowGuestAppend": true,
+			})
+			sessResp, err := http.Post(h.ts.URL+"/api/v1/relay/sessions", "application/json", bytes.NewReader(sessBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sess struct {
+				ShortID        string `json:"shortId"`
+				UploadToken    string `json:"uploadToken"`
+				OwnerToken     string `json:"ownerToken"`
+				HasPassword    bool   `json:"hasPassword"`
+				UploadAssetURL string `json:"uploadAssetUrl"`
+				CommitSheetURL string `json:"commitSheetUrl"`
+			}
+			_ = json.NewDecoder(sessResp.Body).Decode(&sess)
+			sessResp.Body.Close()
+			if !sess.HasPassword {
+				t.Fatal("expected hasPassword=true on password-protected relay session")
+			}
+
+			upReq, _ := http.NewRequest(http.MethodPost, h.ts.URL+sess.UploadAssetURL, bytes.NewReader(makeMinimalWebPBytes()))
+			upReq.Header.Set("Content-Type", "image/webp")
+			upReq.Header.Set("X-Upload-Token", sess.UploadToken)
+			upResp, err := http.DefaultClient.Do(upReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var asset struct {
+				RemoteURL string `json:"remoteUrl"`
+			}
+			_ = json.NewDecoder(upResp.Body).Decode(&asset)
+			upResp.Body.Close()
+
+			fBool := false
+			commitBody, _ := json.Marshal(map[string]any{
+				"sheet": map[string]any{
+					"id":        "s_pwd_1",
+					"seed":      101,
+					"title":     "加密分享便签",
+					"stock":     "lined",
+					"createdAt": 1000,
+					"updatedAt": 1000,
+					"blocks": []any{
+						map[string]any{
+							"id":      "t1",
+							"type":    "todo",
+							"checked": fBool,
+							"spans":   []any{map[string]any{"kind": "text", "text": "带门禁卡"}},
+						},
+						map[string]any{
+							"id":    "p1",
+							"type":  "polaroid",
+							"image": map[string]any{"remoteUrl": asset.RemoteURL},
+						},
+					},
+				},
+			})
+			cReq, _ := http.NewRequest(http.MethodPut, h.ts.URL+sess.CommitSheetURL, bytes.NewReader(commitBody))
+			cReq.Header.Set("Content-Type", "application/json")
+			cReq.Header.Set("X-Upload-Token", sess.UploadToken)
+			cResp, err := http.DefaultClient.Do(cReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cResp.Body.Close()
+
+			// 1. Unauthenticated GET must return 401 with passwordRequired=true
+			unauthResp, _ := http.Get(h.ts.URL + "/api/v1/relay/" + sess.ShortID)
+			var unauthBody map[string]any
+			_ = json.NewDecoder(unauthResp.Body).Decode(&unauthBody)
+			unauthResp.Body.Close()
+			if unauthResp.StatusCode != http.StatusUnauthorized || unauthBody["passwordRequired"] != true {
+				t.Fatalf("expected 401 passwordRequired=true, got %d %v", unauthResp.StatusCode, unauthBody)
+			}
+			if _, leaked := unauthBody["sheet"]; leaked {
+				t.Fatal("password-protected sheet leaked before unlock!")
+			}
+
+			// 2. Raw image URL without key must return 401
+			rawImgResp, _ := http.Get(h.ts.URL + asset.RemoteURL)
+			rawImgResp.Body.Close()
+			if rawImgResp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("expected 401 on locked image URL, got %d", rawImgResp.StatusCode)
+			}
+
+			// 3. Wrong password must return 401
+			wrongReq, _ := http.NewRequest(http.MethodGet, h.ts.URL+"/api/v1/relay/"+sess.ShortID, nil)
+			wrongReq.Header.Set("X-Share-Password", "0000")
+			wrongResp, _ := http.DefaultClient.Do(wrongReq)
+			wrongResp.Body.Close()
+			if wrongResp.StatusCode != http.StatusUnauthorized {
+				t.Fatalf("expected 401 on wrong password, got %d", wrongResp.StatusCode)
+			}
+
+			// 4. Correct password unlocks sheet AND returns keyed image URL that serves 200
+			okReq, _ := http.NewRequest(http.MethodGet, h.ts.URL+"/api/v1/relay/"+sess.ShortID, nil)
+			okReq.Header.Set("X-Share-Password", "6688")
+			okResp, err := http.DefaultClient.Do(okReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var unlocked struct {
+				Sheet model.TearSheet `json:"sheet"`
+			}
+			_ = json.NewDecoder(okResp.Body).Decode(&unlocked)
+			okResp.Body.Close()
+			if okResp.StatusCode != http.StatusOK || unlocked.Sheet.Title != "加密分享便签" {
+				t.Fatalf("expected 200 unlocked sheet, got %d", okResp.StatusCode)
+			}
+
+			keyedImgURL := unlocked.Sheet.Blocks[1].Image.RemoteUrl
+			if !strings.Contains(keyedImgURL, "?k=") {
+				t.Fatalf("expected keyed image URL after unlock, got %s", keyedImgURL)
+			}
+			keyedImgResp, _ := http.Get(h.ts.URL + keyedImgURL)
+			keyedImgResp.Body.Close()
+			if keyedImgResp.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 on keyed image URL, got %d", keyedImgResp.StatusCode)
+			}
+
+			// 5. WebSocket without pwd rejected; with pwd=6688 accepted
+			wsBase := "ws" + strings.TrimPrefix(h.ts.URL, "http") + "/api/v1/relay/" + sess.ShortID + "/ws"
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if badConn, _, wsErr := websocket.Dial(ctx, wsBase+"?nick=test", nil); wsErr == nil {
+				badConn.CloseNow()
+				t.Fatal("expected WS without password to fail")
+			}
+			goodConn, _, wsErr := websocket.Dial(ctx, wsBase+"?nick=test&pwd=6688", nil)
+			if wsErr != nil {
+				t.Fatalf("expected WS with valid password to connect, got %v", wsErr)
+			}
+			goodConn.Close(websocket.StatusNormalClosure, "")
+		})
+	}
+}

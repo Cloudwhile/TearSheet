@@ -4,7 +4,13 @@ export interface StationeryPersona {
   inkColor: string;
 }
 
+export interface CustomStampPreset {
+  label: string;
+  color: string;
+}
+
 const PERSONA_KEY = 'tearsheet_stationery_persona_v1';
+const CUSTOM_STAMPS_KEY = 'tearsheet_custom_stamps_v1';
 
 const INK_PRESETS = [
   { prefix: '蓝墨水', color: '#23408f' },
@@ -50,9 +56,54 @@ export function savePersona(p: StationeryPersona): void {
   }
 }
 
-export const STAMP_PRESETS = [
-  { label: '我来买', color: '#c85530' },
-  { label: '已收到', color: '#23408f' },
-  { label: '搞定', color: '#2b6942' },
-  { label: '存疑', color: '#b83726' },
+export const STAMP_PRESETS: readonly CustomStampPreset[] = [
+  { label: '我来买', color: '#c2412d' },
+  { label: '已买好', color: '#3b7a4b' },
+  { label: '已收到', color: '#2c4f9e' },
+  { label: '存疑', color: '#2a2420' },
 ] as const;
+
+export const STAMP_COLOR_SWATCHES = [
+  { name: '朱砂红', color: '#c2412d' },
+  { name: '松针绿', color: '#3b7a4b' },
+  { name: '钢笔蓝', color: '#2c4f9e' },
+  { name: '琥珀橙', color: '#c86a1e' },
+  { name: '紫罗兰', color: '#6d3fa0' },
+  { name: '浓墨黑', color: '#2a2420' },
+] as const;
+
+export function loadSavedCustomStamps(): CustomStampPreset[] {
+  try {
+    const raw = localStorage.getItem(CUSTOM_STAMPS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as CustomStampPreset[];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item) =>
+        item &&
+        typeof item.label === 'string' &&
+        item.label.trim().length > 0 &&
+        typeof item.color === 'string' &&
+        /^#[0-9a-fA-F]{3,6}$/.test(item.color),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function rememberCustomStamp(label: string, color: string): CustomStampPreset[] {
+  const cleaned = label.trim().slice(0, 8);
+  if (!cleaned) return loadSavedCustomStamps();
+  const safeColor = /^#[0-9a-fA-F]{3,6}$/.test(color) ? color : '#c2412d';
+  const isBuiltin = STAMP_PRESETS.some(
+    (p) => p.label === cleaned && p.color.toLowerCase() === safeColor.toLowerCase(),
+  );
+  const existing = loadSavedCustomStamps().filter((p) => p.label !== cleaned);
+  const next = isBuiltin ? existing : [{ label: cleaned, color: safeColor }, ...existing].slice(0, 6);
+  try {
+    localStorage.setItem(CUSTOM_STAMPS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}

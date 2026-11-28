@@ -90,6 +90,8 @@ export async function pushSheetToAndroidWidget(
         ? {
             shortId: sheet.shareMeta.shortId,
             shareUrl: sheet.shareMeta.shareUrl,
+            ownerToken: sheet.shareMeta.ownerToken,
+            hasPassword: sheet.shareMeta.hasPassword,
             expiresAt: sheet.shareMeta.expiresAt,
             allowGuestAppend: sheet.shareMeta.allowGuestAppend,
             rev: sheet.shareMeta.rev,

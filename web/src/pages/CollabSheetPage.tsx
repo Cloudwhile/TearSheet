@@ -1,31 +1,41 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { PenPresence, ShareOp, TearSheet, WSOutboundEvent } from '@/types/sheet';
 import {
   getOrCreatePersona,
+  loadSavedCustomStamps,
   savePersona,
+  type CustomStampPreset,
   type StationeryPersona,
 } from '@/lib/collab/persona';
 import { TearSheetLogoMark } from '@/components/common/TearSheetLogo';
 import { Desk } from '@/components/ui/desk';
 import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Tally } from '@/components/ui/tally';
 import { Mascot } from '@/components/ui/mascot';
 import { StampButton, StampSurface } from '@/components/ui/stamp-button';
 import { Icon } from '@/components/ui/icon';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
+import { CustomStampBar } from '@/components/sheet/CustomStampBar';
 import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
 import { getApiBaseUrl, getPublicServerOrigin } from '@/lib/native/backendOrigin';
 import { formatRemainingRelayDuration } from '@/lib/relay/relayClient';
 
 interface CollabSheetPageProps {
   shortId: string;
+  onBackToLocalBinder?: () => void;
 }
 
-export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
+export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPageProps) {
+  const pwdInputId = useId();
   const [persona, setPersona] = useState<StationeryPersona>(() => getOrCreatePersona());
   const [editingNick, setEditingNick] = useState(false);
   const [nickDraft, setNickDraft] = useState(persona.nickname);
+  const [savedCustomStamps, setSavedCustomStamps] = useState<CustomStampPreset[]>(() =>
+    loadSavedCustomStamps(),
+  );
 
   const [sheet, setSheet] = useState<TearSheet | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
@@ -37,67 +47,115 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
   const [revokedOrMissing, setRevokedOrMissing] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const [needsPassword, setNeedsPassword] = useState(false);
+  const [unlockedPassword, setUnlockedPassword] = useState('');
+  const [passwordDraft, setPasswordDraft] = useState('');
+  const [showPwd, setShowPwd] = useState(false);
+  const [pwdError, setPwdError] = useState<string | null>(null);
+  const [unlocking, setUnlocking] = useState(false);
+
   const wsRef = useRef<WebSocket | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
+  const fetchRelaySnapshot = useCallback(
+    async (pwdToTry: string, isExplicitAttempt = false) => {
       try {
-        const res = await fetch(`${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}`);
-        if (!res.ok) {
-          if (!cancelled) {
-            setRevokedOrMissing('这张落纸已到达截止时间自动销毁，或已被机主撕毁作废。');
-            setLoading(false);
+        const headers: Record<string, string> = {};
+        if (pwdToTry) {
+          headers['X-Share-Password'] = pwdToTry;
+        }
+        const res = await fetch(
+          `${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}`,
+          { headers },
+        );
+        if (res.status === 401) {
+          setNeedsPassword(true);
+          setLoading(false);
+          if (isExplicitAttempt) {
+            setPwdError('访问密码不正确，请核对后重试');
           }
-          return;
+          return false;
+        }
+        if (!res.ok) {
+          setNeedsPassword(false);
+          setRevokedOrMissing('这张便签已到截止时间自动销毁，或已被分享者停止分享。');
+          setLoading(false);
+          return false;
         }
         const data = await res.json();
-        if (!cancelled) {
-          setSheet(data.sheet);
-          if (typeof data.expiresAt === 'number') setExpiresAt(data.expiresAt);
-          setAllowGuestAppend(Boolean(data.allowGuestAppend));
-          setRev(data.rev ?? 1);
-          setLoading(false);
-        }
+        setSheet(data.sheet);
+        if (typeof data.expiresAt === 'number') setExpiresAt(data.expiresAt);
+        setAllowGuestAppend(Boolean(data.allowGuestAppend));
+        setRev(data.rev ?? 1);
+        setNeedsPassword(false);
+        setPwdError(null);
+        setUnlockedPassword(pwdToTry);
+        setLoading(false);
+        return true;
       } catch {
-        if (!cancelled) {
-          setRevokedOrMissing('网络连接失败，请稍后重试。');
-          setLoading(false);
-        }
+        setRevokedOrMissing('暂时无法连接分享服务器，请检查网络或服务器地址。');
+        setLoading(false);
+        return false;
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [shortId]);
+    },
+    [shortId],
+  );
 
   useEffect(() => {
-    if (!expiresAt || revokedOrMissing) return;
+    setLoading(true);
+    setRevokedOrMissing(null);
+    setNeedsPassword(false);
+    setUnlockedPassword('');
+    setPasswordDraft('');
+    setPwdError(null);
+    void fetchRelaySnapshot('', false);
+  }, [fetchRelaySnapshot]);
+
+  const handleUnlockSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = passwordDraft.trim();
+    if (!cleaned) {
+      setPwdError('请输入访问密码');
+      return;
+    }
+    setUnlocking(true);
+    setPwdError(null);
+    try {
+      await fetchRelaySnapshot(cleaned, true);
+    } finally {
+      setUnlocking(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!expiresAt || revokedOrMissing || needsPassword) return;
     const timer = setInterval(() => {
       const current = Date.now();
       setNowTick(current);
       if (current >= expiresAt) {
         setSheet(null);
-        setRevokedOrMissing('已到达客户端设定的截止时间，中继图文内容已全部销毁。');
+        setRevokedOrMissing('已到设定的截止时间，分享内容已全部自动销毁。');
         wsRef.current?.close();
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [expiresAt, revokedOrMissing]);
+  }, [expiresAt, needsPassword, revokedOrMissing]);
 
   useEffect(() => {
-    if (revokedOrMissing) return;
+    if (loading || needsPassword || revokedOrMissing) return;
     let disposed = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
       if (disposed) return;
       const wsBase = getPublicServerOrigin().replace(/^http/i, 'ws');
+      const pwdQuery = unlockedPassword
+        ? `&pwd=${encodeURIComponent(unlockedPassword)}`
+        : '';
       const url = `${wsBase}/api/v1/relay/${encodeURIComponent(
         shortId,
       )}/ws?nick=${encodeURIComponent(persona.nickname)}&color=${encodeURIComponent(
         persona.inkColor,
-      )}`;
+      )}${pwdQuery}`;
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
@@ -128,7 +186,7 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
           } else if (msg.type === 'presence') {
             setOnlinePens(msg.pens ?? []);
           } else if (msg.type === 'sheet_revoked') {
-            setRevokedOrMissing(msg.message || '已到达截止时间或已被机主销毁');
+            setRevokedOrMissing(msg.message || '这张便签已到期或已被分享者停止分享');
             setSheet(null);
           }
         } catch {
@@ -150,7 +208,16 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
       if (retryTimer) clearTimeout(retryTimer);
       wsRef.current?.close();
     };
-  }, [shortId, persona.clientId, persona.inkColor, persona.nickname, revokedOrMissing]);
+  }, [
+    loading,
+    needsPassword,
+    persona.clientId,
+    persona.inkColor,
+    persona.nickname,
+    revokedOrMissing,
+    shortId,
+    unlockedPassword,
+  ]);
 
   const dispatchOp = useCallback(
     async (partial: Omit<ShareOp, 'opId' | 'actor'>) => {
@@ -171,20 +238,29 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
         return;
       }
 
-      const res = await fetch(`${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}/ops`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(op),
-      });
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (unlockedPassword) {
+        headers['X-Share-Password'] = unlockedPassword;
+      }
+      const res = await fetch(
+        `${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}/ops`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(op),
+        },
+      );
       if (res.ok) {
         const data = await res.json();
         if (data.sheet) setSheet(data.sheet);
         if (data.rev) setRev(data.rev);
+      } else if (res.status === 401) {
+        setNeedsPassword(true);
       } else if (res.status === 404) {
-        setRevokedOrMissing('这张落纸已到期或被撕毁失效。');
+        setRevokedOrMissing('这张便签已到期或已失效。');
       }
     },
-    [persona.clientId, persona.inkColor, persona.nickname, shortId],
+    [persona.clientId, persona.inkColor, persona.nickname, shortId, unlockedPassword],
   );
 
   const commitNickname = () => {
@@ -244,7 +320,7 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
       seed={`collab:${shortId}`}
       className="min-h-dvh px-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-16 sm:px-6"
     >
-      {/* Top Washi Collaborator Persona Strip */}
+      {/* Top Collaborator Persona Strip */}
       <Paper
         as="header"
         stock="slip"
@@ -257,9 +333,23 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
         className="mx-auto mb-5 flex max-w-2xl flex-wrap items-center justify-between gap-2 px-3.5 pt-3.5 pb-2.5 sm:px-5"
       >
         <div className="flex items-center gap-2.5">
-          <a href="/" aria-label="返回落纸首页" className="shrink-0">
-            <TearSheetLogoMark size={34} />
-          </a>
+          {onBackToLocalBinder ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              seed="collab-back-inapp"
+              onClick={onBackToLocalBinder}
+              className="gap-1 px-2"
+            >
+              <Icon name="arrow-left" size={14} />
+              返回活页夹
+            </Button>
+          ) : (
+            <a href="/" aria-label="返回落纸首页" className="shrink-0">
+              <TearSheetLogoMark size={34} />
+            </a>
+          )}
           <span
             style={{ backgroundColor: persona.inkColor }}
             className="inline-flex size-6 shrink-0 items-center justify-center rounded-full text-white shadow-xs"
@@ -286,31 +376,32 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
               }}
               className="inline-flex min-h-10 cursor-pointer items-center gap-1 text-left font-hand text-base font-bold text-ink hover:text-ink-you"
             >
-              <span>我的笔名：{persona.nickname}</span>
+              <span>我的署名：{persona.nickname}</span>
               <Icon name="pencil" size={14} className="text-ink-muted" />
             </button>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 font-hand text-xs">
-          {expiresAt && sheet && (
+          {expiresAt && sheet && !needsPassword && (
             <span className="ll-num inline-flex items-center gap-1 rounded-full bg-hi/75 px-2.5 py-1 font-bold text-ink">
               <Icon name="clock" size={13} className="text-marker" />
               <span>剩余 {formatRemainingRelayDuration(expiresAt, nowTick)} 销毁</span>
             </span>
           )}
-          <span className="ll-num inline-flex items-center gap-1.5 rounded-full bg-paper-shade/80 px-2.5 py-1 font-bold text-ink-soft">
-            {wsConnected ? (
-              <Icon name="wifi" size={14} className="text-green" />
-            ) : (
-              <Icon name="wifi-off" size={14} className="text-ink-muted" />
-            )}
-            <span>{penCount} 支笔同看</span>
-            <Tally count={penCount} size="sm" tone="blue" seed={`pens:${shortId}`} />
-            <span>· v{rev}</span>
-          </span>
+          {!needsPassword && sheet && (
+            <span className="ll-num inline-flex items-center gap-1.5 rounded-full bg-paper-shade/80 px-2.5 py-1 font-bold text-ink-soft">
+              {wsConnected ? (
+                <Icon name="wifi" size={14} className="text-green" />
+              ) : (
+                <Icon name="wifi-off" size={14} className="text-ink-muted" />
+              )}
+              <span>{penCount} 人同看</span>
+              <Tally count={penCount} size="sm" tone="blue" seed={`pens:${shortId}`} />
+            </span>
+          )}
 
-          {sheet && (
+          {sheet && !needsPassword && (
             <Button
               type="button"
               variant="outline"
@@ -337,7 +428,89 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
             className="mx-auto flex max-w-md flex-col items-center gap-2 p-8 text-center"
           >
             <Mascot pose="carry" size={82} tier="hi" seed="loading-stubby" />
-            <p className="font-script text-2xl font-bold text-ink">正在展开好友递来的落纸…</p>
+            <p className="font-script text-2xl font-bold text-ink">正在展开好友递来的便签…</p>
+          </Paper>
+        ) : needsPassword ? (
+          <Paper
+            stock="paper"
+            rules="pad"
+            edge={{ bottom: 'torn' }}
+            tape="top"
+            shadow="lift"
+            tilt={-0.2}
+            seed={`unlock-collab:${shortId}`}
+            className="mx-auto max-w-md px-6 pt-7 pb-8"
+          >
+            <form onSubmit={handleUnlockSubmit} className="space-y-4">
+              <div className="flex flex-col items-center gap-2 text-center">
+                <Mascot pose="halt" size={76} tier="hi" seed="pwd-stubby" />
+                <h1 className="font-script text-2xl font-bold text-ink">
+                  这张便签需要访问密码
+                </h1>
+                <p className="font-hand text-sm text-ink-soft">
+                  分享者设置了密码保护，输入正确密码后即可查看与互动。
+                </p>
+              </div>
+
+              {pwdError && (
+                <Paper
+                  stock="sticky-pink"
+                  rules="none"
+                  shadow="slip"
+                  tilt={false}
+                  role="alert"
+                  className="px-3 py-2 text-center font-hand text-xs font-bold text-red"
+                >
+                  {pwdError}
+                </Paper>
+              )}
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor={pwdInputId} className="font-hand text-sm font-bold text-ink">
+                    访问密码
+                  </Label>
+                  <button
+                    type="button"
+                    aria-pressed={showPwd}
+                    onClick={() => setShowPwd((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1 font-hand text-xs text-ink-you hover:underline"
+                  >
+                    <Icon name={showPwd ? 'eye-off' : 'eye'} size={13} />
+                    <span>{showPwd ? '隐藏密码' : '显示密码'}</span>
+                  </button>
+                </div>
+                <Input
+                  id={pwdInputId}
+                  name="collabPassword"
+                  type={showPwd ? 'text' : 'password'}
+                  autoFocus
+                  autoComplete="current-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  seed="collab-pwd-in"
+                  value={passwordDraft}
+                  onChange={(e) => {
+                    setPasswordDraft(e.target.value);
+                    if (pwdError) setPwdError(null);
+                  }}
+                  placeholder="请输入分享密码…"
+                />
+              </div>
+
+              <Button
+                type="submit"
+                variant="default"
+                size="lg"
+                disabled={unlocking}
+                seed="collab-unlock-btn"
+                className="min-h-11 w-full"
+              >
+                <Icon name="lock" size={15} />
+                {unlocking ? '正在验证…' : '输入密码查看'}
+              </Button>
+            </form>
           </Paper>
         ) : revokedOrMissing || !sheet ? (
           <Paper
@@ -349,17 +522,30 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
             className="mx-auto flex max-w-md flex-col items-center gap-3 p-8 text-center"
           >
             <Mascot pose="shrug" size={88} tier="hi" seed="revoked-stubby" />
-            <h1 className="font-script text-3xl font-bold text-ink">落纸已化作纸屑</h1>
+            <h1 className="font-script text-3xl font-bold text-ink">便签已销毁失效</h1>
             <p className="font-hand text-base text-ink-soft">{revokedOrMissing}</p>
-            <Button asChild variant="default" size="lg" seed="go-home">
-              <a href="/">
-                <Icon name="sparkles" size={16} />
-                打开我的落纸活页本
-              </a>
-            </Button>
+            {onBackToLocalBinder ? (
+              <Button
+                type="button"
+                variant="default"
+                size="lg"
+                seed="go-home-inapp"
+                onClick={onBackToLocalBinder}
+              >
+                <Icon name="arrow-left" size={16} />
+                返回我的活页夹
+              </Button>
+            ) : (
+              <Button asChild variant="default" size="lg" seed="go-home">
+                <a href="/">
+                  <Icon name="sparkles" size={16} />
+                  打开我的落纸活页本
+                </a>
+              </Button>
+            )}
           </Paper>
         ) : (
-          <StampSurface max={6} className="mx-auto max-w-2xl overflow-x-clip">
+          <StampSurface max={8} className="mx-auto max-w-2xl overflow-x-clip">
             <SheetCanvas
               sheet={sheet}
               mode="collaborator"
@@ -389,19 +575,20 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
               }
             />
 
-            {/* Wooden Rubber Stamp Rack (`StampButton` with physical recoil — 2x2 grid on mobile, row on desktop!) */}
+            {/* Wooden Rubber Stamp Rack + Custom Stamp Text & Color Creator */}
             <Paper
               stock="pad"
               rules="none"
               shadow="card"
               tilt={0.12}
               seed={`stamp-rack:${shortId}`}
-              className="mt-6 px-3.5 py-3.5 sm:px-5"
+              className="mt-6 space-y-3 px-3.5 py-3.5 sm:px-5"
             >
-              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 font-hand text-xs text-ink-soft">
+              <div className="flex flex-wrap items-center justify-between gap-1 font-hand text-xs text-ink-soft">
                 <span className="font-bold text-ink">互动印章台</span>
-                <span>轻点即可盖章同步</span>
+                <span>轻点木章或自定印章文字与颜色</span>
               </div>
+
               <div className="grid grid-cols-2 place-items-center gap-x-2 gap-y-1 pt-1 sm:flex sm:flex-wrap sm:items-end sm:justify-around">
                 <StampButton
                   text="我来买"
@@ -456,13 +643,51 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
                 >
                   存疑
                 </StampButton>
+
+                {savedCustomStamps.slice(0, 4).map((custom, cIdx) => (
+                  <StampButton
+                    key={`${custom.label}:${custom.color}`}
+                    text={custom.label}
+                    sub={persona.nickname}
+                    shape="rect"
+                    customColor={custom.color}
+                    w={Math.max(104, Array.from(custom.label).length * 18 + 30)}
+                    h={40}
+                    place={{ x: 0.68, y: 0.35 + (cIdx % 3) * 0.16 }}
+                    seed={`wood-custom:${shortId}:${custom.label}`}
+                    onStamp={() => stampFirstOpenTodo(custom.label, custom.color)}
+                  >
+                    {custom.label}
+                  </StampButton>
+                ))}
+              </div>
+
+              <div className="flex justify-center border-t border-dashed border-pencil-mark/60 pt-2.5">
+                <CustomStampBar
+                  seed={`collab-custom:${shortId}`}
+                  hideQuickButtons
+                  onApplyStamp={(label, color) => {
+                    setSavedCustomStamps(loadSavedCustomStamps());
+                    stampFirstOpenTodo(label, color);
+                  }}
+                />
               </div>
             </Paper>
 
             <div className="mt-4 flex justify-end px-2 font-hand text-xs">
-              <a href="/" className="font-bold text-ink underline">
-                打开我的落纸活页本 →
-              </a>
+              {onBackToLocalBinder ? (
+                <button
+                  type="button"
+                  onClick={onBackToLocalBinder}
+                  className="cursor-pointer font-bold text-ink underline"
+                >
+                  ← 返回我的落纸活页本
+                </button>
+              ) : (
+                <a href="/" className="font-bold text-ink underline">
+                  打开我的落纸活页本 →
+                </a>
+              )}
             </div>
           </StampSurface>
         )}

@@ -45,6 +45,7 @@ interface MobileBinderWorkspaceProps {
   tearResetKey: number;
   statusBanner: string | null;
   activeAlarms: ActiveAlarmAlert[];
+  isAlarmRinging?: boolean;
   aiConfig: AIConfig;
   customWords: string[];
   reminderSettings: ReminderSettings;
@@ -54,6 +55,7 @@ interface MobileBinderWorkspaceProps {
   onSaveAIConfig: (next: AIConfig) => void;
   onSaveCustomWords: (nextWords: string[]) => void;
   onResetDemoSheets: () => void;
+  onOpenShareLink: (rawLink: string) => { ok: boolean; error?: string };
   onDismissAlarm: (alarmKey: string) => void;
   onDismissBanner: () => void;
   onChangeView: (view: MobileTabView) => void;
@@ -81,6 +83,7 @@ export function MobileBinderWorkspace({
   tearResetKey,
   statusBanner,
   activeAlarms,
+  isAlarmRinging = false,
   aiConfig,
   customWords,
   reminderSettings,
@@ -90,6 +93,7 @@ export function MobileBinderWorkspace({
   onSaveAIConfig,
   onSaveCustomWords,
   onResetDemoSheets,
+  onOpenShareLink,
   onDismissAlarm,
   onDismissBanner,
   onChangeView,
@@ -192,9 +196,14 @@ export function MobileBinderWorkspace({
           className="mb-3 flex flex-wrap items-center justify-between gap-2 px-3.5 pt-3.5 pb-2.5 font-hand text-sm text-ink"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2">
-            <Icon name="bell" size={17} className="shrink-0 animate-bounce text-red" />
+            <Icon
+              name="bell"
+              size={17}
+              className={`shrink-0 ${isAlarmRinging ? 'animate-bounce text-red' : 'text-marker'}`}
+            />
             <span className="font-bold">
-              提醒：{al.title} 将在 {al.leadMinutes} 分钟内截止
+              {isAlarmRinging ? '响铃中：' : '到期提醒：'}
+              {al.title} 将在 {al.leadMinutes} 分钟内截止
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -532,6 +541,7 @@ export function MobileBinderWorkspace({
           onSaveAIConfig={onSaveAIConfig}
           onSaveCustomWords={onSaveCustomWords}
           onResetDemoSheets={onResetDemoSheets}
+          onOpenShareLink={onOpenShareLink}
         />
       )}
 
@@ -573,7 +583,7 @@ export function MobileBinderWorkspace({
             }`}
           >
             <Icon name="file-text" size={18} />
-            <span>写活页</span>
+            <span>写便签</span>
           </button>
 
           <button
@@ -582,7 +592,7 @@ export function MobileBinderWorkspace({
             className="inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs text-ink-soft transition-colors hover:text-ink"
           >
             <Icon name="sparkles" size={18} />
-            <span>乱序入纸</span>
+            <span>智能入纸</span>
           </button>
 
           <button

@@ -31,54 +31,56 @@ export function TearSheetLogoMark({
         fill="none"
         strokeLinecap="round"
         strokeLinejoin="round"
-        className="overflow-visible [filter:drop-shadow(0_1.5px_2px_rgb(58_44_30/0.22))]"
+        className="[filter:drop-shadow(0_1.5px_2px_rgb(58_44_30/0.2))]"
       >
+        {/* Sage rounded backing so mark is recognizable & never clipped */}
+        <rect x="2" y="2" width="36" height="36" rx="9" fill="#A8C8BB" />
+
         {/* Top Clamped Stub + Single Center Binder Clip */}
-        <g transform="rotate(-1.8 20 8)">
+        <g transform="rotate(-1.6 20 11)">
           <path
-            d="M8.6 6.2C15.5 5.9 24.8 6.0 31.4 6.2C32.0 6.2 32.4 6.6 32.4 7.2L32.3 11.4L28.8 10.4L25.2 11.8L21.5 10.3L17.9 11.9L14.2 10.4L10.8 11.7L8.5 10.9L8.6 7.0Z"
+            d="M10.2 9.4C15.6 9.2 24.4 9.3 29.8 9.4C30.3 9.4 30.7 9.8 30.7 10.3L30.6 13.8L27.7 12.9L24.6 14.1L21.5 12.9L18.4 14.2L15.3 12.9L12.3 14.0L10.1 13.3L10.2 10.2Z"
             fill="var(--ll-marker)"
             stroke="var(--ll-ink)"
-            strokeWidth="1.65"
+            strokeWidth="1.5"
           />
-          {/* Binder clip wire handles & steel body centered at top */}
           <path
-            d="M17.2 4.6L18.2 1.8H21.8L22.8 4.6"
+            d="M17.6 8.0L18.5 5.6H21.5L22.4 8.0"
             stroke="var(--ll-ink)"
-            strokeWidth="1.45"
+            strokeWidth="1.35"
           />
           <rect
-            x="15.6"
-            y="4.4"
-            width="8.8"
-            height="4.3"
-            rx="1"
+            x="16.2"
+            y="7.8"
+            width="7.6"
+            height="3.7"
+            rx="0.9"
             fill="var(--ll-ink)"
           />
         </g>
 
         {/* Torn-Off Lower Paper Sheet */}
-        <g transform="rotate(2.8 20 24)">
+        <g transform="rotate(2.2 20 24.5)">
           <path
-            d="M8.5 15.1L11.6 16.3L15.1 14.7L18.7 16.4L22.3 14.8L25.9 16.3L29.4 14.8L32.4 15.9L32.2 33.4C32.2 34.1 31.7 34.6 31.0 34.6L9.7 34.4C9.0 34.4 8.5 33.9 8.5 33.2Z"
+            d="M10.1 16.9L12.8 17.9L15.8 16.5L18.9 18.0L22.0 16.6L25.1 17.9L28.0 16.6L30.6 17.5L30.4 31.6C30.4 32.2 29.9 32.6 29.3 32.6L11.2 32.4C10.6 32.4 10.1 32.0 10.1 31.4Z"
             fill="var(--ll-photo)"
             stroke="var(--ll-ink)"
-            strokeWidth="1.7"
+            strokeWidth="1.55"
           />
           <path
-            d="M12.2 21.3L28.6 21.1"
+            d="M13.4 22.1L27.2 21.9"
             stroke="var(--ll-hi)"
-            strokeWidth="3.5"
+            strokeWidth="3.0"
           />
           <path
-            d="M11.8 21.2L13.3 22.7L16.0 19.6"
+            d="M13.0 22.0L14.3 23.3L16.6 20.7"
             stroke="var(--ll-green)"
-            strokeWidth="1.85"
+            strokeWidth="1.65"
           />
           <path
-            d="M18.2 21.2L28.6 21.1M12.2 26.4L26.8 26.3M12.2 30.6L22.4 30.6"
+            d="M18.6 22.0L27.2 21.9M13.4 26.2L25.7 26.1M13.4 29.5L22.1 29.5"
             stroke="var(--ll-ink-you)"
-            strokeWidth="1.65"
+            strokeWidth="1.45"
           />
         </g>
       </svg>

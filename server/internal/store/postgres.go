@@ -63,17 +63,19 @@ func (s *PostgresStore) CreateRelaySession(ctx context.Context, in CreateRelaySe
 	}
 	uploadHash := hashToken(in.UploadToken)
 	ownerHash := hashToken(in.OwnerToken)
+	pwdHash := hashSharePassword(in.ShortID, in.Password)
 
 	var sess RelaySession
 	sess.ShortID = in.ShortID
 	sess.AllowGuestAppend = in.AllowGuestAppend
+	sess.HasPassword = len(pwdHash) > 0
 	sess.ExpiresAt = in.ExpiresAt
 
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO relay_sessions (short_id, upload_token_hash, owner_token_hash, allow_guest_append, expires_at)
-		VALUES ($1, $2, $3, $4, $5)
+		INSERT INTO relay_sessions (short_id, upload_token_hash, owner_token_hash, password_hash, allow_guest_append, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING created_at
-	`, in.ShortID, uploadHash, ownerHash, in.AllowGuestAppend, in.ExpiresAt).Scan(&sess.CreatedAt)
+	`, in.ShortID, uploadHash, ownerHash, pwdHash, in.AllowGuestAppend, in.ExpiresAt).Scan(&sess.CreatedAt)
 	if err != nil {
 		return RelaySession{}, fmt.Errorf("insert relay_session: %w", err)
 	}
@@ -86,14 +88,16 @@ func (s *PostgresStore) VerifyRelayUpload(ctx context.Context, shortID string, u
 	}
 	var (
 		storedUploadHash []byte
+		pwdHash          []byte
 		sess             RelaySession
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT upload_token_hash, allow_guest_append, expires_at, created_at
+		SELECT upload_token_hash, password_hash, allow_guest_append, expires_at, created_at
 		FROM relay_sessions
 		WHERE short_id = $1
 	`, shortID).Scan(
 		&storedUploadHash,
+		&pwdHash,
 		&sess.AllowGuestAppend,
 		&sess.ExpiresAt,
 		&sess.CreatedAt,
@@ -111,6 +115,7 @@ func (s *PostgresStore) VerifyRelayUpload(ctx context.Context, shortID string, u
 		return RelaySession{}, ErrForbiddenUpload
 	}
 	sess.ShortID = shortID
+	sess.HasPassword = len(pwdHash) > 0
 	return sess, nil
 }
 
@@ -135,15 +140,16 @@ func (s *PostgresStore) CommitRelaySession(ctx context.Context, shortID string, 
 	var (
 		storedUploadHash []byte
 		ownerHash        []byte
+		pwdHash          []byte
 		allowGuestAppend bool
 		expiresAt        time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT upload_token_hash, owner_token_hash, allow_guest_append, expires_at
+		SELECT upload_token_hash, owner_token_hash, password_hash, allow_guest_append, expires_at
 		FROM relay_sessions
 		WHERE short_id = $1
 		FOR UPDATE
-	`, shortID).Scan(&storedUploadHash, &ownerHash, &allowGuestAppend, &expiresAt)
+	`, shortID).Scan(&storedUploadHash, &ownerHash, &pwdHash, &allowGuestAppend, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ShareRecord{}, ErrSessionNotFound
 	}
@@ -166,14 +172,16 @@ func (s *PostgresStore) CommitRelaySession(ctx context.Context, shortID string, 
 	var rec ShareRecord
 	rec.ShortID = shortID
 	rec.Sheet = sheet
+	decorateSheetAssetURLs(&rec.Sheet, shortID, pwdHash)
 	rec.AllowGuestAppend = allowGuestAppend
+	rec.HasPassword = len(pwdHash) > 0
 	rec.ExpiresAt = expiresAt
 
 	err = tx.QueryRow(ctx, `
-		INSERT INTO shared_sheets (short_id, owner_token_hash, sheet_json, allow_guest_append, rev, expires_at)
-		VALUES ($1, $2, $3::jsonb, $4, 1, $5)
+		INSERT INTO shared_sheets (short_id, owner_token_hash, password_hash, sheet_json, allow_guest_append, rev, expires_at)
+		VALUES ($1, $2, $3, $4::jsonb, $5, 1, $6)
 		RETURNING rev, created_at, updated_at
-	`, shortID, ownerHash, string(rawJSON), allowGuestAppend, expiresAt).Scan(
+	`, shortID, ownerHash, pwdHash, string(rawJSON), allowGuestAppend, expiresAt).Scan(
 		&rec.Rev, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
@@ -194,18 +202,21 @@ func (s *PostgresStore) CreateShare(ctx context.Context, in CreateShareInput) (S
 		return ShareRecord{}, err
 	}
 	tokenHash := hashToken(in.OwnerToken)
+	pwdHash := hashSharePassword(in.ShortID, in.Password)
 
 	var rec ShareRecord
 	rec.ShortID = in.ShortID
 	rec.Sheet = in.Sheet
+	decorateSheetAssetURLs(&rec.Sheet, in.ShortID, pwdHash)
 	rec.AllowGuestAppend = in.AllowGuestAppend
+	rec.HasPassword = len(pwdHash) > 0
 	rec.ExpiresAt = in.ExpiresAt
 
 	err = s.pool.QueryRow(ctx, `
-		INSERT INTO shared_sheets (short_id, owner_token_hash, sheet_json, allow_guest_append, rev, expires_at)
-		VALUES ($1, $2, $3::jsonb, $4, 1, $5)
+		INSERT INTO shared_sheets (short_id, owner_token_hash, password_hash, sheet_json, allow_guest_append, rev, expires_at)
+		VALUES ($1, $2, $3, $4::jsonb, $5, 1, $6)
 		RETURNING rev, created_at, updated_at
-	`, in.ShortID, tokenHash, string(rawJSON), in.AllowGuestAppend, in.ExpiresAt).Scan(
+	`, in.ShortID, tokenHash, pwdHash, string(rawJSON), in.AllowGuestAppend, in.ExpiresAt).Scan(
 		&rec.Rev, &rec.CreatedAt, &rec.UpdatedAt,
 	)
 	if err != nil {
@@ -217,15 +228,17 @@ func (s *PostgresStore) CreateShare(ctx context.Context, in CreateShareInput) (S
 func (s *PostgresStore) GetShare(ctx context.Context, shortID string) (ShareRecord, error) {
 	var (
 		rawJSON   []byte
+		pwdHash   []byte
 		rec       ShareRecord
 		revokedAt *time.Time
 	)
 	err := s.pool.QueryRow(ctx, `
-		SELECT sheet_json, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
+		SELECT sheet_json, password_hash, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
 		FROM shared_sheets
 		WHERE short_id = $1
 	`, shortID).Scan(
 		&rawJSON,
+		&pwdHash,
 		&rec.AllowGuestAppend,
 		&rec.Rev,
 		&rec.ExpiresAt,
@@ -245,8 +258,70 @@ func (s *PostgresStore) GetShare(ctx context.Context, shortID string) (ShareReco
 	if err := json.Unmarshal(rawJSON, &rec.Sheet); err != nil {
 		return ShareRecord{}, err
 	}
+	decorateSheetAssetURLs(&rec.Sheet, shortID, pwdHash)
 	rec.ShortID = shortID
+	rec.HasPassword = len(pwdHash) > 0
 	return rec, nil
+}
+
+func (s *PostgresStore) VerifyShareAccess(ctx context.Context, shortID string, password string, ownerToken string) error {
+	var (
+		ownHash   []byte
+		pwdHash   []byte
+		expiresAt time.Time
+		revokedAt *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT owner_token_hash, password_hash, expires_at, revoked_at
+		FROM shared_sheets
+		WHERE short_id = $1
+	`, shortID).Scan(&ownHash, &pwdHash, &expiresAt, &revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrShareNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if revokedAt != nil || !expiresAt.After(time.Now()) {
+		return ErrShareNotFound
+	}
+	if len(pwdHash) == 0 {
+		return nil
+	}
+	if ownerToken != "" && subtle.ConstantTimeCompare(ownHash, hashToken(ownerToken)) == 1 {
+		return nil
+	}
+	givenPwd := hashSharePassword(shortID, password)
+	if len(givenPwd) > 0 && subtle.ConstantTimeCompare(pwdHash, givenPwd) == 1 {
+		return nil
+	}
+	return ErrInvalidPassword
+}
+
+func (s *PostgresStore) ShareAssetAccessKey(ctx context.Context, shortID string) (string, bool, error) {
+	var (
+		pwdHash   []byte
+		expiresAt time.Time
+		revokedAt *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT password_hash, expires_at, revoked_at
+		FROM shared_sheets
+		WHERE short_id = $1
+	`, shortID).Scan(&pwdHash, &expiresAt, &revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, ErrShareNotFound
+	}
+	if err != nil {
+		return "", false, err
+	}
+	if revokedAt != nil || !expiresAt.After(time.Now()) {
+		return "", false, ErrShareNotFound
+	}
+	if len(pwdHash) == 0 {
+		return "", false, nil
+	}
+	return deriveAssetAccessKey(shortID, pwdHash), true, nil
 }
 
 func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op model.ShareOp) (ApplyOpResult, error) {
@@ -258,16 +333,18 @@ func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op mod
 
 	var (
 		rawJSON   []byte
+		pwdHash   []byte
 		rec       ShareRecord
 		revokedAt *time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT sheet_json, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
+		SELECT sheet_json, password_hash, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
 		FROM shared_sheets
 		WHERE short_id = $1
 		FOR UPDATE
 	`, shortID).Scan(
 		&rawJSON,
+		&pwdHash,
 		&rec.AllowGuestAppend,
 		&rec.Rev,
 		&rec.ExpiresAt,
@@ -288,6 +365,7 @@ func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op mod
 		return ApplyOpResult{}, err
 	}
 	rec.ShortID = shortID
+	rec.HasPassword = len(pwdHash) > 0
 
 	cmdTag, err := tx.Exec(ctx, `
 		INSERT INTO share_applied_ops (short_id, op_id)
@@ -298,6 +376,7 @@ func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op mod
 		return ApplyOpResult{}, err
 	}
 	if cmdTag.RowsAffected() == 0 {
+		decorateSheetAssetURLs(&rec.Sheet, shortID, pwdHash)
 		if err := tx.Commit(ctx); err != nil {
 			return ApplyOpResult{}, err
 		}
@@ -329,6 +408,7 @@ func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op mod
 	if err := tx.Commit(ctx); err != nil {
 		return ApplyOpResult{}, err
 	}
+	decorateSheetAssetURLs(&rec.Sheet, shortID, pwdHash)
 	return ApplyOpResult{Record: rec, Duplicate: false}, nil
 }
 

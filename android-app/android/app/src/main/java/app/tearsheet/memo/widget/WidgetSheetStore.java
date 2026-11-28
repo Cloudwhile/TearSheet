@@ -188,12 +188,16 @@ public final class WidgetSheetStore {
             boolean needsCloud = false;
             JSONObject shareMeta = sheet.optJSONObject("shareMeta");
             String shortId = shareMeta != null ? shareMeta.optString("shortId", "") : "";
+            String ownerToken = shareMeta != null ? shareMeta.optString("ownerToken", "") : "";
             JSONArray cloudOps = new JSONArray(sp.getString(KEY_PENDING_CLOUD_OPS, "[]"));
 
             if (!"confidential_kraft".equals(stock) && !shortId.isEmpty()) {
                 JSONObject cloudOp = new JSONObject();
                 cloudOp.put("opId", opId);
                 cloudOp.put("shortId", shortId);
+                if (!ownerToken.isEmpty()) {
+                    cloudOp.put("ownerToken", ownerToken);
+                }
                 cloudOp.put("blockId", blockId);
                 cloudOp.put("checked", nextChecked);
                 cloudOp.put("at", now);

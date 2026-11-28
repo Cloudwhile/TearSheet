@@ -60,7 +60,12 @@ export function markAlarmFired(key: string): void {
   localStorage.setItem(FIRED_ALARMS_KEY, JSON.stringify(Array.from(s).slice(-300)));
 }
 
+export const ALARM_RING_INTERVAL_MS = 2300;
+export const ALARM_RING_TIMEOUT_MS = 60_000;
+
 let sharedAudioCtx: AudioContext | null = null;
+let activeLoopInterval: ReturnType<typeof setInterval> | null = null;
+let activeLoopTimeout: ReturnType<typeof setTimeout> | null = null;
 
 export function unlockAlarmAudio(): void {
   if (typeof window === 'undefined') return;
@@ -119,6 +124,55 @@ export function playDeskBellChime(): void {
   } catch {
     // ignore audio block
   }
+}
+
+/**
+ * Starts a continuous alarm chime loop that repeats every `intervalMs` until either
+ * `stopAlarmRingLoop()` is called (user presses stop) or `timeoutMs` elapses (auto-timeout).
+ */
+export function startAlarmRingLoop(options?: {
+  intervalMs?: number;
+  timeoutMs?: number;
+  onTimeout?: () => void;
+}): void {
+  stopAlarmRingLoop();
+  const intervalMs = options?.intervalMs ?? ALARM_RING_INTERVAL_MS;
+  const timeoutMs = options?.timeoutMs ?? ALARM_RING_TIMEOUT_MS;
+
+  playDeskBellChime();
+  activeLoopInterval = setInterval(() => {
+    playDeskBellChime();
+  }, intervalMs);
+
+  activeLoopTimeout = setTimeout(() => {
+    stopAlarmRingLoop();
+    options?.onTimeout?.();
+  }, timeoutMs);
+}
+
+/**
+ * Stops any active looping alarm chime and cancels device vibration immediately.
+ */
+export function stopAlarmRingLoop(): void {
+  if (activeLoopInterval !== null) {
+    clearInterval(activeLoopInterval);
+    activeLoopInterval = null;
+  }
+  if (activeLoopTimeout !== null) {
+    clearTimeout(activeLoopTimeout);
+    activeLoopTimeout = null;
+  }
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(0);
+    }
+  } catch {
+    // ignore vibration error
+  }
+}
+
+export function isAlarmRingLoopActive(): boolean {
+  return activeLoopInterval !== null;
 }
 
 export function scanDueAlarms(

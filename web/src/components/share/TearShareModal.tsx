@@ -41,6 +41,7 @@ interface TearShareModalProps {
   sheet: TearSheet;
   onShareUpdated: (meta: TearSheet['shareMeta']) => void;
   onRequestAddPhoto?: () => void;
+  onOpenCollabShortId?: (shortId: string) => void;
 }
 
 export function TearShareModal({
@@ -49,10 +50,12 @@ export function TearShareModal({
   sheet,
   onShareUpdated,
   onRequestAddPhoto,
+  onOpenCollabShortId,
 }: TearShareModalProps) {
   const formHeadingId = useId();
   const customDeadlineId = useId();
   const originInputId = useId();
+  const sharePwdInputId = useId();
 
   const validSheetDue = Boolean(sheet.dueAt && sheet.dueAt > Date.now() + 10_000);
   const [deadlineChoice, setDeadlineChoice] = useState<RelayDeadlineChoice>(() =>
@@ -61,6 +64,8 @@ export function TearShareModal({
   const [customDeadlineDraft, setCustomDeadlineDraft] = useState<string>(() =>
     toLocalDatetimeInputValue(Date.now() + 2 * 3600_000),
   );
+  const [sharePasswordDraft, setSharePasswordDraft] = useState('');
+  const [showSharePwd, setShowSharePwd] = useState(false);
   const [allowGuestAppend, setAllowGuestAppend] = useState(
     sheet.shareMeta?.allowGuestAppend ?? false,
   );
@@ -80,6 +85,12 @@ export function TearShareModal({
   const qrWrapRef = useRef<HTMLDivElement | null>(null);
   const confidential = isConfidentialSheet(sheet);
   const activeShare = sheet.shareMeta;
+
+  useEffect(() => {
+    if (open) {
+      setServerOriginDraft(getPublicServerOrigin());
+    }
+  }, [open]);
 
   const { textBlockCount, imageBlockCount } = useMemo(() => {
     let txt = 0;
@@ -102,7 +113,7 @@ export function TearShareModal({
       setNowTick(current);
       if (current >= activeShare.expiresAt) {
         onShareUpdated(null);
-        setErrorMsg('已到达设定的截止时间，中继服已自动销毁该活页的全部图片与文字。');
+        setErrorMsg('已到设定的截止时间，分享内容已自动销毁。');
       }
     }, 1000);
     return () => clearInterval(timer);
@@ -122,7 +133,7 @@ export function TearShareModal({
         if (sheet.dueAt && sheet.dueAt > Date.now() + 5000) {
           return { expiresAt: sheet.dueAt };
         }
-        throw new Error('当前活页截止时间已过或未设置，请重新选择限时时长');
+        throw new Error('当前便签截止时间已过或未设置，请重新选择有效时长');
       case 'custom': {
         const parsed = new Date(customDeadlineDraft).getTime();
         if (!Number.isFinite(parsed) || parsed <= Date.now() + 5000) {
@@ -142,19 +153,22 @@ export function TearShareModal({
       setBusyShare(true);
 
       if (isNativeApp) {
-        saveConfiguredServerOrigin(serverOriginDraft);
+        const normalized = saveConfiguredServerOrigin(serverOriginDraft);
+        if (normalized) setServerOriginDraft(normalized);
       }
 
       const meta = await publishSheetToRelay({
         sheet,
         expiresAt: deadlineReq.expiresAt,
         ttlSeconds: deadlineReq.ttlSeconds,
+        password: sharePasswordDraft.trim() || undefined,
         allowGuestAppend,
         onProgress: (stage) => setUploadStage(stage),
       });
+      setSharePasswordDraft('');
       onShareUpdated(meta);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '图文中继上传失败');
+      setErrorMsg(err instanceof Error ? err.message : '生成分享链接失败，请检查服务器设置');
     } finally {
       setBusyShare(false);
       setUploadStage(null);
@@ -170,7 +184,7 @@ export function TearShareModal({
       onShareUpdated(null);
       setConfirmRevoke(false);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '销毁请求失败');
+      setErrorMsg(err instanceof Error ? err.message : '停止分享失败');
     } finally {
       setBusyShare(false);
     }
@@ -192,7 +206,7 @@ export function TearShareModal({
       link.download = `落纸_${sheet.title.slice(0, 16)}_${sheet.seed}.png`;
       link.click();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : '高清长图绘制失败');
+      setErrorMsg(err instanceof Error ? err.message : '长图生成失败');
     } finally {
       setBusyExport(false);
     }
@@ -211,7 +225,7 @@ export function TearShareModal({
     { id: '24h', label: '24 小时' },
     { id: '7d', label: '7 天' },
     ...(validSheetDue ? [{ id: 'sheet_due' as const, label: '跟随本页截止' }] : []),
-    { id: 'custom', label: '指定截止时间' },
+    { id: 'custom', label: '指定时间' },
   ];
 
   return (
@@ -219,7 +233,7 @@ export function TearShareModal({
       open={open}
       onClose={onClose}
       title="撕下分享"
-      subtitle="上传图文生成限时中继链接，到达截止时间后自动销毁；或直接导出长图"
+      subtitle="生成限时分享链接与同伴实时勾选盖章，或直接保存高清长图"
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4 font-hand text-sm">
@@ -236,7 +250,7 @@ export function TearShareModal({
           </Paper>
         )}
 
-        {/* Section 1: Ephemeral Relay Upload & Realtime Collaboration */}
+        {/* Section 1: Online Share & Collaboration */}
         <IndexCard
           hole={false}
           flag="sky"
@@ -251,11 +265,19 @@ export function TearShareModal({
               className="flex items-center gap-1.5 font-script text-xl font-bold text-ink"
             >
               <Icon name="link" size={17} className="text-ink-you" />
-              限时图文中继
+              在线分享与协作
             </h2>
-            <Badge variant="secondary" size="sm" seed="sync-badge">
-              到期销毁
-            </Badge>
+            <div className="flex items-center gap-1.5">
+              {activeShare?.hasPassword && (
+                <Badge variant="default" size="sm" seed="pwd-badge">
+                  <Icon name="lock" size={11} />
+                  已设密码
+                </Badge>
+              )}
+              <Badge variant="secondary" size="sm" seed="sync-badge">
+                到期自动销毁
+              </Badge>
+            </div>
           </div>
 
           {confidential ? (
@@ -269,7 +291,7 @@ export function TearShareModal({
             >
               <Icon name="lock" size={16} className="shrink-0 text-red" />
               <span>
-                机密牛皮纸仅保存在本机，不支持上传生成在线链接，可使用下方导出本地长图。
+                机密牛皮纸仅保存在本机，不支持生成在线链接；如需保存可使用下方导出长图。
               </span>
             </Paper>
           ) : activeShare ? (
@@ -288,14 +310,14 @@ export function TearShareModal({
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
                   <span className="font-bold text-ink">
-                    已上传中继：{textBlockCount} 段文字 · {imageBlockCount} 张图片
+                    已分享：{textBlockCount} 条内容 · {imageBlockCount} 张图片
                   </span>
                   <span className="ll-num rounded-xs bg-hi/70 px-2 py-0.5 font-bold text-ink">
                     剩余 {formatRemainingRelayDuration(activeShare.expiresAt, nowTick)} 销毁
                   </span>
                 </div>
                 <p className="ll-num text-xs text-ink-muted">
-                  精确销毁时刻：{new Date(activeShare.expiresAt).toLocaleString('zh-CN')}
+                  到期时间：{new Date(activeShare.expiresAt).toLocaleString('zh-CN')}
                 </p>
                 <div className="flex items-center gap-1.5">
                   <Input
@@ -304,7 +326,7 @@ export function TearShareModal({
                     name="relayShareUrl"
                     seed="share-url-input"
                     value={activeShare.shareUrl}
-                    aria-label="限时中继短链"
+                    aria-label="分享链接"
                     className="flex-1 font-mono text-xs"
                   />
                   <Button
@@ -319,22 +341,38 @@ export function TearShareModal({
                   </Button>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-                  <a
-                    href={activeShare.shareUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-bold text-ink-you underline"
-                  >
-                    <span>新标签页打开中继页</span>
-                    <Icon name="arrow-up-right" size={13} />
-                  </a>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {onOpenCollabShortId && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenCollabShortId(activeShare.shortId);
+                        }}
+                        className="inline-flex cursor-pointer items-center gap-1 font-bold text-ink-you underline"
+                      >
+                        <span>预览协作页</span>
+                        <Icon name="arrow-right" size={13} />
+                      </button>
+                    )}
+                    <a
+                      href={activeShare.shareUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 font-bold text-ink-soft underline"
+                    >
+                      <span>浏览器打开</span>
+                      <Icon name="arrow-up-right" size={13} />
+                    </a>
+                  </div>
+
                   {!confirmRevoke ? (
                     <button
                       type="button"
                       onClick={() => setConfirmRevoke(true)}
                       className="cursor-pointer font-bold text-red hover:underline"
                     >
-                      立即销毁全部中继内容
+                      停止分享并销毁
                     </button>
                   ) : (
                     <span className="inline-flex items-center gap-2">
@@ -354,7 +392,7 @@ export function TearShareModal({
                         onClick={handleRevokeShare}
                       >
                         <Icon name="trash" size={12} />
-                        确认清零销毁
+                        确认销毁
                       </Button>
                     </span>
                   )}
@@ -369,8 +407,8 @@ export function TearShareModal({
             >
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xs bg-slip/80 px-3 py-2 text-xs text-ink-soft">
                 <span>
-                  待上传内容：<strong className="text-ink">{textBlockCount}</strong> 段文字 ·{' '}
-                  <strong className="text-ink">{imageBlockCount}</strong> 张脱敏 WebP 图片
+                  将分享：<strong className="text-ink">{textBlockCount}</strong> 条内容 ·{' '}
+                  <strong className="text-ink">{imageBlockCount}</strong> 张图片（隐私胶带内容会自动隐去）
                 </span>
                 {onRequestAddPhoto && (
                   <Button
@@ -389,7 +427,7 @@ export function TearShareModal({
               {isNativeApp && (
                 <div className="space-y-1">
                   <Label htmlFor={originInputId} className="block text-xs font-bold text-ink">
-                    中继服务器地址（Relay BaseURL）：
+                    分享服务器地址（如 https://note.example.com）：
                   </Label>
                   <Input
                     id={originInputId}
@@ -400,8 +438,11 @@ export function TearShareModal({
                     spellCheck={false}
                     seed="native-sync-origin"
                     value={serverOriginDraft}
-                    onChange={(e) => setServerOriginDraft(e.target.value)}
-                    placeholder="http://10.0.2.2:8787"
+                    onChange={(e) => {
+                      setServerOriginDraft(e.target.value);
+                      if (errorMsg) setErrorMsg(null);
+                    }}
+                    placeholder="https://note.example.com"
                     className="font-mono text-xs"
                   />
                 </div>
@@ -409,7 +450,7 @@ export function TearShareModal({
 
               <fieldset className="space-y-2">
                 <legend className="text-xs font-bold text-ink">
-                  设定中继保留时限（到达截止时间后服务器立即销毁图文）：
+                  有效期（到期后自动清空销毁）：
                 </legend>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {presetOptions.map((opt) => (
@@ -428,11 +469,11 @@ export function TearShareModal({
 
                 {deadlineChoice === 'sheet_due' && sheet.dueAt && (
                   <p className="ll-num text-xs text-ink-soft">
-                    将于本页截止时刻{' '}
+                    将于本页截止时间{' '}
                     <strong className="text-ink">
                       {new Date(sheet.dueAt).toLocaleString('zh-CN')}
                     </strong>{' '}
-                    自动清零销毁
+                    自动销毁
                   </p>
                 )}
 
@@ -442,7 +483,7 @@ export function TearShareModal({
                       htmlFor={customDeadlineId}
                       className="block text-xs font-bold text-ink"
                     >
-                      精确销毁截止时间：
+                      选择销毁时间：
                     </Label>
                     <Input
                       id={customDeadlineId}
@@ -458,6 +499,38 @@ export function TearShareModal({
                 )}
               </fieldset>
 
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor={sharePwdInputId} className="text-xs font-bold text-ink">
+                    访问密码（选填，留空则拿到链接即可查看）：
+                  </Label>
+                  <button
+                    type="button"
+                    aria-pressed={showSharePwd}
+                    onClick={() => setShowSharePwd((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1 font-hand text-xs text-ink-you hover:underline"
+                  >
+                    <Icon name={showSharePwd ? 'eye-off' : 'eye'} size={13} />
+                    <span>{showSharePwd ? '隐藏密码' : '显示密码'}</span>
+                  </button>
+                </div>
+                <Input
+                  id={sharePwdInputId}
+                  name="sharePassword"
+                  type={showSharePwd ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  maxLength={64}
+                  seed="share-password-input"
+                  value={sharePasswordDraft}
+                  onChange={(e) => setSharePasswordDraft(e.target.value)}
+                  placeholder="设置访问密码（选填）…"
+                  className="text-xs"
+                />
+              </div>
+
               <div className="flex items-center justify-between pt-0.5 text-xs">
                 <label className="inline-flex min-h-9 cursor-pointer items-center gap-2 font-bold text-ink">
                   <Checkbox
@@ -465,7 +538,7 @@ export function TearShareModal({
                     seed="guest-append-chk"
                     onCheckedChange={(v) => setAllowGuestAppend(v === true)}
                   />
-                  <span>允许协作者在有效期内补充待办条目</span>
+                  <span>允许打开链接的同伴补充新待办</span>
                 </label>
               </div>
 
@@ -484,13 +557,13 @@ export function TearShareModal({
                 className="min-h-11 w-full"
               >
                 <Icon name="scissors" size={16} />
-                {busyShare ? uploadStage || '正在上传图文至中继服…' : '上传图文并生成限时中继短链'}
+                {busyShare ? uploadStage || '正在生成分享链接…' : '生成限时分享链接'}
               </Button>
             </form>
           )}
         </IndexCard>
 
-        {/* Section 2: Deterministic 3x DPR Canvas 2D Long Image Export */}
+        {/* Section 2: High-Res Long Image Export */}
         <Paper
           stock="paper"
           rules="none"
@@ -504,10 +577,10 @@ export function TearShareModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-script text-xl font-bold text-ink">
-                导出高清长图
+                保存高清长图
               </h2>
               <p className="mt-0.5 text-xs text-ink-soft">
-                在本地直接生成高清纸页图片并保存
+                在本机直接生成整张便签图片，方便发到聊天软件
               </p>
             </div>
             <Button
@@ -520,7 +593,7 @@ export function TearShareModal({
               className="min-h-11 shrink-0"
             >
               <Icon name="download" size={16} />
-              {busyExport ? '绘制中…' : '导出 PNG 长图'}
+              {busyExport ? '生成中…' : '生成长图'}
             </Button>
           </div>
 
@@ -528,7 +601,7 @@ export function TearShareModal({
             <div className="mt-3 space-y-2 bg-desk/35 p-2.5 text-center">
               <img
                 src={exportedUrl}
-                alt="导出的落纸手账长图预览"
+                alt="生成的便签长图预览"
                 className="mx-auto max-h-52 object-contain shadow-paper"
               />
               {isNativeApp ? (
@@ -547,11 +620,11 @@ export function TearShareModal({
                     }
                   >
                     <Icon name="arrow-up-right" size={14} />
-                    调用系统分享长图
+                    发送长图给好友
                   </Button>
                 </div>
               ) : (
-                <p className="mt-1 text-xs text-ink-muted">已触发下载，也可右键或长按预览图保存</p>
+                <p className="mt-1 text-xs text-ink-muted">已开始下载，也可长按或右键保存上方图片</p>
               )}
             </div>
           )}

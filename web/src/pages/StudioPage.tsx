@@ -10,11 +10,13 @@ import type {
   WSOutboundEvent,
 } from '@/types/sheet';
 import {
+  ALARM_RING_TIMEOUT_MS,
   loadReminderSettings,
   markAlarmFired,
-  playDeskBellChime,
   saveReminderSettings,
   scanDueAlarms,
+  startAlarmRingLoop,
+  stopAlarmRingLoop,
   unlockAlarmAudio,
   type ActiveAlarmAlert,
 } from '@/lib/reminder/deadlineAlarm';
@@ -34,7 +36,11 @@ import {
   runOfflineChineseOCR,
   TearSheetNative,
 } from '@/lib/native/nativeBridge';
-import { getPublicServerOrigin } from '@/lib/native/backendOrigin';
+import {
+  getPublicServerOrigin,
+  parseRelayShareLink,
+  saveConfiguredServerOrigin,
+} from '@/lib/native/backendOrigin';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import {
   MobileBinderWorkspace,
@@ -83,7 +89,11 @@ function loadSavedSheets(): TearSheet[] {
   return createInitialDemoSheets();
 }
 
-export function StudioPage() {
+interface StudioPageProps {
+  onOpenCollabShortId?: (shortId: string) => void;
+}
+
+export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   const [sheets, setSheets] = useState<TearSheet[]>(() => loadSavedSheets());
   const [activeId, setActiveId] = useState<string>(() => loadSavedSheets()[0]?.id ?? '');
   const [mobileView, setMobileView] = useState<MobileTabView>('binder');
@@ -113,7 +123,7 @@ export function StudioPage() {
   const [busyStructuring, setBusyStructuring] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
-  // Share Modal (only share action uses modal; settings is a standalone non-modal page!)
+  // Share Modal
   const [shareOpen, setShareOpen] = useState(false);
   const [tearingAnim, setTearingAnim] = useState(false);
   const [tearResetKey, setTearResetKey] = useState(0);
@@ -123,13 +133,13 @@ export function StudioPage() {
     loadReminderSettings(),
   );
   const [activeAlarms, setActiveAlarms] = useState<ActiveAlarmAlert[]>([]);
+  const [isAlarmRinging, setIsAlarmRinging] = useState(false);
 
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const polaroidFileRef = useRef<HTMLInputElement | null>(null);
 
   const activeSheet = sheets.find((s) => s.id === activeId) ?? sheets[0];
 
-  // Clean up any legacy dark class or storage key
   useEffect(() => {
     document.documentElement.classList.remove('dark');
     try {
@@ -137,6 +147,9 @@ export function StudioPage() {
     } catch {
       // ignore
     }
+    return () => {
+      stopAlarmRingLoop();
+    };
   }, []);
 
   useEffect(() => {
@@ -145,15 +158,27 @@ export function StudioPage() {
     return () => window.removeEventListener('pointerdown', unlockOnce);
   }, []);
 
+  const stopAndDismissAlarm = useCallback((alarmKey: string) => {
+    stopAlarmRingLoop();
+    setIsAlarmRinging(false);
+    setActiveAlarms((prev) => prev.filter((a) => a.alarmKey !== alarmKey));
+  }, []);
+
   useEffect(() => {
     const checkAlarms = () => {
       const due = scanDueAlarms(sheets, reminderSettings);
       if (due.length === 0) return;
       due.forEach((a) => markAlarmFired(a.alarmKey));
-      playDeskBellChime();
+      setIsAlarmRinging(true);
+      startAlarmRingLoop({
+        timeoutMs: ALARM_RING_TIMEOUT_MS,
+        onTimeout: () => {
+          setIsAlarmRinging(false);
+        },
+      });
       if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
         try {
-          new Notification('落纸 · 截止时间提醒', {
+          new Notification('落纸 · 到期提醒', {
             body: `${due[0].title} 将在 ${due[0].leadMinutes} 分钟内截止！`,
           });
         } catch {
@@ -183,17 +208,21 @@ export function StudioPage() {
   const handleSaveReminder = useCallback((next: ReminderSettings) => {
     setReminderSettings(next);
     saveReminderSettings(next);
+    if (!next.enabled) {
+      stopAlarmRingLoop();
+      setIsAlarmRinging(false);
+    }
     setStatusBanner(
       next.enabled
-        ? `已保存响铃提醒：截止前提前 ${next.leadMinutes} 分钟响铃`
-        : '已暂停截止时间响铃提醒',
+        ? `已开启到期闹铃：截止前 ${next.leadMinutes} 分钟循环响铃提醒`
+        : '已关闭到期闹铃提醒',
     );
   }, []);
 
   const handleSaveAIConfig = useCallback((next: AIConfig) => {
     setAiConfig(next);
     saveAIConfig(next);
-    setStatusBanner('已保存 AI 落纸引擎路由设置');
+    setStatusBanner('已保存智能整理设置');
   }, []);
 
   const handleSaveCustomWords = useCallback((nextWords: string[]) => {
@@ -203,15 +232,34 @@ export function StudioPage() {
     } catch {
       // ignore
     }
-    setStatusBanner(`已更新本机敏感词库（共 ${nextWords.length} 个自定义保护词）`);
+    setStatusBanner(`已更新隐私保护词（共 ${nextWords.length} 个词条）`);
   }, []);
 
   const handleResetDemoSheets = useCallback(() => {
     const fresh = createInitialDemoSheets();
     setSheets(fresh);
     setActiveId(fresh[0]?.id ?? '');
-    setStatusBanner('已恢复初始预置活页样张');
+    setStatusBanner('已恢复示例活页便签');
   }, []);
+
+  const handleOpenShareLink = useCallback(
+    (rawLink: string): { ok: boolean; error?: string } => {
+      const parsed = parseRelayShareLink(rawLink);
+      if (!parsed) {
+        return { ok: false, error: '未识别到有效的分享链接或短码，请核对后重试' };
+      }
+      if (parsed.origin) {
+        saveConfiguredServerOrigin(parsed.origin);
+      }
+      if (onOpenCollabShortId) {
+        onOpenCollabShortId(parsed.shortId);
+      } else {
+        window.location.href = `/s/${parsed.shortId}`;
+      }
+      return { ok: true };
+    },
+    [onOpenCollabShortId],
+  );
 
   useEffect(() => {
     try {
@@ -231,13 +279,17 @@ export function StudioPage() {
   // Realtime sync back to Owner Studio if active sheet is shared
   useEffect(() => {
     const shortId = activeSheet?.shareMeta?.shortId;
+    const ownerToken = activeSheet?.shareMeta?.ownerToken;
     if (!shortId || activeSheet.stock === 'confidential_kraft') return;
 
     const wsBase = getPublicServerOrigin().replace(/^http/i, 'ws');
+    const ownerParam = ownerToken
+      ? `&ownerToken=${encodeURIComponent(ownerToken)}`
+      : '';
     const ws = new WebSocket(
       `${wsBase}/api/v1/relay/${encodeURIComponent(
         shortId,
-      )}/ws?nick=${encodeURIComponent('机主本机')}&color=${encodeURIComponent('#3b7a4b')}`,
+      )}/ws?nick=${encodeURIComponent('机主')}&color=${encodeURIComponent('#3b7a4b')}${ownerParam}`,
     );
 
     ws.onmessage = (ev) => {
@@ -283,7 +335,12 @@ export function StudioPage() {
     };
 
     return () => ws.close();
-  }, [activeSheet?.id, activeSheet?.shareMeta?.shortId, activeSheet?.stock]);
+  }, [
+    activeSheet?.id,
+    activeSheet?.shareMeta?.ownerToken,
+    activeSheet?.shareMeta?.shortId,
+    activeSheet?.stock,
+  ]);
 
   // Android Native Share Intent & Home Screen Widget Delta ingestion
   useEffect(() => {
@@ -293,9 +350,15 @@ export function StudioPage() {
       const incoming = await checkPendingAndroidShare();
       if (!incoming) return;
       if (incoming.text) {
+        const maybeLink = parseRelayShareLink(incoming.text);
+        if (maybeLink) {
+          if (maybeLink.origin) saveConfiguredServerOrigin(maybeLink.origin);
+          onOpenCollabShortId?.(maybeLink.shortId);
+          return;
+        }
         setRawInput(incoming.text);
         setComposerOpen(true);
-        setStatusBanner('已接收系统分享文本，端侧隐私扫描准备就绪');
+        setStatusBanner('已接收分享文字，可直接整理成便签');
       }
       if (incoming.imageDataUrl) {
         const clean = await sanitizeImageToWebP(incoming.imageDataUrl);
@@ -304,7 +367,9 @@ export function StudioPage() {
         const ocrText = await runOfflineChineseOCR(clean.dataUrl);
         if (ocrText) {
           setRawInput((prev) => (prev ? `${prev}\n${ocrText}` : ocrText));
-          setStatusBanner('已剥离图片 EXIF 并通过本机离线中文 OCR 提取文字');
+          setStatusBanner('已添加图片并自动提取图内文字');
+        } else {
+          setStatusBanner('已添加图片，可补充说明或直接生成便签');
         }
       }
     };
@@ -333,7 +398,15 @@ export function StudioPage() {
 
     let subHandle: { remove: () => Promise<void> } | null = null;
     TearSheetNative.addListener('shareIntentReceived', async (payload) => {
-      if (payload.text) setRawInput(payload.text);
+      if (payload.text) {
+        const maybeLink = parseRelayShareLink(payload.text);
+        if (maybeLink) {
+          if (maybeLink.origin) saveConfiguredServerOrigin(maybeLink.origin);
+          onOpenCollabShortId?.(maybeLink.shortId);
+          return;
+        }
+        setRawInput(payload.text);
+      }
       if (payload.imageDataUrl) {
         const clean = await sanitizeImageToWebP(payload.imageDataUrl);
         setAttachedSanitizedImg(clean);
@@ -341,7 +414,7 @@ export function StudioPage() {
         if (ocrText) setRawInput(ocrText);
       }
       setComposerOpen(true);
-      setStatusBanner('已从外部应用静默接收入纸内容');
+      setStatusBanner('已接收来自其他应用的内容');
     })
       .then((h) => {
         subHandle = h;
@@ -359,7 +432,7 @@ export function StudioPage() {
       document.removeEventListener('visibilitychange', onVis);
       void subHandle?.remove();
     };
-  }, []);
+  }, [onOpenCollabShortId]);
 
   const executeStructureWithCandidates = useCallback(
     async (inputText: string, candidates: PIICandidate[]) => {
@@ -394,8 +467,8 @@ export function StudioPage() {
                   localDataUrl: attachedSanitizedImg.dataUrl,
                   width: attachedSanitizedImg.width,
                   height: attachedSanitizedImg.height,
-                  caption: '实拍手账插图（已抹除 EXIF）',
-                  filter: 'paper_scan',
+                  caption: '',
+                  filter: 'normal',
                   washiColor: 'amber',
                   masks: [],
                 },
@@ -414,7 +487,8 @@ export function StudioPage() {
             maskedPreview: v.maskedPreview,
             length: v.raw.length,
           })),
-          usedChannel: res.channel,
+          usedChannel:
+            res.channel === 'offline_local_parser' ? 'offline_local_parser' : 'client_direct_llm',
         });
 
         setSheets((prev) => [finalSheet, ...prev]);
@@ -430,8 +504,8 @@ export function StudioPage() {
         } else {
           setStatusBanner(
             vaultMap.size > 0
-              ? `已完成 ${vaultMap.size} 处端侧占位符脱敏与手绘落纸（轻点黑胶带可在本机揭看）`
-              : '已完成手绘结构化落纸',
+              ? `已自动遮住 ${vaultMap.size} 处敏感信息并生成便签（点击黑胶带可查看）`
+              : '已整理生成新便签',
           );
         }
       } finally {
@@ -450,7 +524,7 @@ export function StudioPage() {
       setPendingCandidates(hits);
       return;
     }
-    void executeStructureWithCandidates(trimmed || '图片手账速记', []);
+    void executeStructureWithCandidates(trimmed || '图片便签', []);
   };
 
   const handlePickComposerImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -464,12 +538,12 @@ export function StudioPage() {
       const ocrText = await runOfflineChineseOCR(clean.dataUrl);
       if (ocrText) {
         setRawInput((prev) => (prev ? `${prev}\n${ocrText}` : ocrText));
-        setStatusBanner('已剥离照片 EXIF 并通过离线中文 ML Kit 提取图内文字');
+        setStatusBanner('已添加图片并自动识别出图中文字');
       } else {
-        setStatusBanner('已通过端侧 Canvas 剥离照片 EXIF 元数据并压缩为 WebP');
+        setStatusBanner('已添加图片（拍摄位置信息已自动清除）');
       }
     } catch (err) {
-      setStatusBanner(err instanceof Error ? err.message : '图片处理失败');
+      setStatusBanner(err instanceof Error ? err.message : '图片读取失败');
     }
   };
 
@@ -493,7 +567,7 @@ export function StudioPage() {
                     localDataUrl: clean.dataUrl,
                     width: clean.width,
                     height: clean.height,
-                    caption: '手账实拍贴图',
+                    caption: '',
                     filter: 'normal',
                     washiColor: 'sage',
                     masks: [],
@@ -527,8 +601,8 @@ export function StudioPage() {
     const blank: TearSheet = {
       id: `sheet_${now.toString(36)}`,
       seed: Math.floor(Math.random() * 899999) + 100000,
-      title: '新落纸便签',
-      subtitle: '随手记下待办，或点「乱序入纸」自动脱敏排版',
+      title: '新待办便签',
+      subtitle: '随手记下要办的事，或点「智能入纸」一键整理文字',
       sheetKind: 'checklist',
       stock: 'lined',
       headerStamp: { label: '待办', tone: 'marker' },
@@ -557,7 +631,7 @@ export function StudioPage() {
       id: `memo_${now.toString(36)}`,
       seed: Math.floor(Math.random() * 899999) + 100000,
       title: '新随笔备忘录',
-      subtitle: '课堂摘抄、阅读灵感或会议纪要',
+      subtitle: '课堂摘抄、阅读灵感或日常纪要',
       sheetKind: 'memo',
       stock: 'lined',
       headerStamp: { label: '通知', tone: 'blue' },
@@ -615,11 +689,11 @@ export function StudioPage() {
       nextPinned,
     ).then((res) => {
       if (!nextPinned) {
-        setStatusBanner('已取消桌面小组件钉选');
+        setStatusBanner('已取消桌面小组件固定');
       } else if (res.pinRequested) {
-        setStatusBanner('请在弹出的系统窗口点击「添加」，将落纸小组件放到桌面');
+        setStatusBanner('请在弹出的系统提示中点击「添加」，将小组件放到桌面');
       } else {
-        setStatusBanner('已钉选至 Android 桌面活页小组件（支持桌面直接勾选同步）');
+        setStatusBanner('已同步到手机桌面小组件，可在桌面直接打勾');
       }
     });
   };
@@ -639,7 +713,7 @@ export function StudioPage() {
         },
       ],
     }));
-    setStatusBanner(`已向「${activeSheet?.title.slice(0, 10) ?? '当前活页'}」速记追加一条待办`);
+    setStatusBanner(`已添加到「${activeSheet?.title.slice(0, 10) ?? '当前便签'}」`);
   };
 
   const openDesktopSettings = (sub: SettingsSubPage = 'hub') => {
@@ -680,6 +754,7 @@ export function StudioPage() {
           tearResetKey={tearResetKey}
           statusBanner={statusBanner}
           activeAlarms={activeAlarms}
+          isAlarmRinging={isAlarmRinging}
           aiConfig={aiConfig}
           customWords={customWords}
           reminderSettings={reminderSettings}
@@ -689,9 +764,8 @@ export function StudioPage() {
           onSaveAIConfig={handleSaveAIConfig}
           onSaveCustomWords={handleSaveCustomWords}
           onResetDemoSheets={handleResetDemoSheets}
-          onDismissAlarm={(key) =>
-            setActiveAlarms((prev) => prev.filter((a) => a.alarmKey !== key))
-          }
+          onOpenShareLink={handleOpenShareLink}
+          onDismissAlarm={stopAndDismissAlarm}
           onDismissBanner={() => setStatusBanner(null)}
           onChangeView={setMobileView}
           onSelectSheet={(id, openDetail = true) => {
@@ -728,7 +802,7 @@ export function StudioPage() {
         >
           <TearSheetLogo
             variant="full"
-            subtitle="手绘活页便笺 · 限时图文中继"
+            subtitle="手绘活页便签 · 限时在线协作"
           />
 
           <nav aria-label="桌面端顶部操作栏" className="flex items-center gap-2">
@@ -780,8 +854,15 @@ export function StudioPage() {
               className="flex items-center justify-between gap-3 px-4 pt-3.5 pb-2.5 font-hand text-sm text-ink"
             >
               <span className="inline-flex items-center gap-2 font-bold">
-                <Icon name="bell" size={17} className="animate-bounce text-red" />
-                桌铃提醒：{al.title} 将在 {al.leadMinutes} 分钟内到达截止时间！
+                <Icon
+                  name="bell"
+                  size={17}
+                  className={isAlarmRinging ? 'animate-bounce text-red' : 'text-marker'}
+                />
+                <span>
+                  {isAlarmRinging ? '闹铃循环响铃中：' : '到期提醒：'}
+                  {al.title} 将在 {al.leadMinutes} 分钟内截止！
+                </span>
               </span>
               <div className="flex items-center gap-2">
                 <Button
@@ -791,18 +872,16 @@ export function StudioPage() {
                   onClick={() => {
                     setActiveId(al.sheetId);
                     setDesktopStage('sheet');
-                    setActiveAlarms((prev) => prev.filter((x) => x.alarmKey !== al.alarmKey));
+                    stopAndDismissAlarm(al.alarmKey);
                   }}
                 >
-                  打开活页
+                  打开便签
                 </Button>
                 <Button
                   type="button"
                   variant="default"
                   size="xs"
-                  onClick={() =>
-                    setActiveAlarms((prev) => prev.filter((x) => x.alarmKey !== al.alarmKey))
-                  }
+                  onClick={() => stopAndDismissAlarm(al.alarmKey)}
                 >
                   停止响铃
                 </Button>
@@ -861,7 +940,7 @@ export function StudioPage() {
                     size="xs"
                     seed="new-blank-lg"
                     onClick={createBlankSheet}
-                    title="新建待办清单活页"
+                    title="新建待办清单"
                   >
                     <Icon name="plus" size={12} />
                     待办页
@@ -872,7 +951,7 @@ export function StudioPage() {
                     size="xs"
                     seed="new-memo-lg"
                     onClick={createPlainMemoSheet}
-                    title="新建无待办框的纯手写普通备忘录"
+                    title="新建普通备忘录"
                   >
                     <Icon name="book-open" size={12} className="text-ink-you" />
                     备忘录
@@ -889,11 +968,10 @@ export function StudioPage() {
                 className="w-full justify-center text-[15px]"
               >
                 <Icon name="sparkles" size={16} />
-                乱序入纸
+                智能入纸
               </Button>
             </Paper>
 
-            {/* Organically Scattered Punched Paper Sheets */}
             <ul
               aria-label="桌面散落活页列表"
               className="flex flex-col px-2 pt-1 pb-3"
@@ -946,7 +1024,7 @@ export function StudioPage() {
                   onClick={togglePinToWidget}
                 >
                   <Icon name="pin" size={13} />
-                  {activeSheet.pinnedToWidget ? '已钉桌面小组件' : '钉到安卓桌面'}
+                  {activeSheet.pinnedToWidget ? '已钉桌面小组件' : '钉到手机桌面'}
                 </Button>
 
                 {sheets.length > 1 && (
@@ -956,11 +1034,11 @@ export function StudioPage() {
                     size="xs"
                     seed="del-sheet-lg"
                     onClick={deleteActiveSheet}
-                    aria-label="撕毁当前整张活页"
+                    aria-label="删除当前便签"
                     className="text-red"
                   >
                     <Icon name="trash" size={13} />
-                    撕除此页
+                    删除此页
                   </Button>
                 )}
               </Paper>
@@ -1005,13 +1083,14 @@ export function StudioPage() {
                 onSaveAIConfig={handleSaveAIConfig}
                 onSaveCustomWords={handleSaveCustomWords}
                 onResetDemoSheets={handleResetDemoSheets}
+                onOpenShareLink={handleOpenShareLink}
               />
             )}
           </main>
         </div>
       </div>
 
-      {/* Torn-Top Paper Drawer: Messy Input Composer */}
+      {/* Composer Drawer */}
       <Drawer open={composerOpen} onOpenChange={setComposerOpen}>
         <DrawerContent
           stock="pad"
@@ -1022,17 +1101,17 @@ export function StudioPage() {
           <DrawerHeader className="pb-1.5">
             <DrawerTitle className="inline-flex items-center gap-1.5">
               <Icon name="sparkles" size={18} />
-              乱序入纸
+              智能入纸
             </DrawerTitle>
             <DrawerDescription className="font-hand text-xs text-ink-soft sm:text-sm">
-              粘贴通知、清单草稿或添加图片，自动遮蔽敏感信息并整理成页
+              粘贴聊天通知、杂乱草稿或添加图片，自动遮住隐私信息并整理成便签
             </DrawerDescription>
           </DrawerHeader>
 
           <div className="space-y-2.5 overflow-y-auto px-4 pb-5">
             {!pendingCandidates && (
               <div className="flex items-center gap-1.5 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <span className="shrink-0 font-hand text-xs text-ink-muted">一键填入样张：</span>
+                <span className="shrink-0 font-hand text-xs text-ink-muted">填入示例：</span>
                 {MESSY_INPUT_SAMPLES.map((sample) => (
                   <Button
                     key={sample.id}
@@ -1063,8 +1142,8 @@ export function StudioPage() {
                 setRawInput(e.target.value);
                 if (pendingCandidates) setPendingCandidates(null);
               }}
-              placeholder="在此粘贴杂乱群聊、白板文字或碎碎念…"
-              aria-label="乱序入纸输入内容"
+              placeholder="在此粘贴群聊通知、待办草稿或随手笔记…"
+              aria-label="输入待整理内容"
               inputClassName={pendingCandidates ? 'max-h-16 text-sm leading-5' : undefined}
             />
 
@@ -1080,11 +1159,11 @@ export function StudioPage() {
                 <div className="flex items-center gap-2.5">
                   <img
                     src={attachedSanitizedImg.dataUrl}
-                    alt="待入纸实拍预览"
-                    className="h-10 w-12 object-cover"
+                    alt="已添加图片预览"
+                    className="h-10 w-12 rounded-xs object-contain"
                   />
                   <span className="text-ink-soft">
-                    已抹除照片 GPS/EXIF（{attachedSanitizedImg.width}px WebP）
+                    已添加图片（拍摄位置信息已自动清除）
                   </span>
                 </div>
                 <Button
@@ -1131,7 +1210,7 @@ export function StudioPage() {
                   </Button>
 
                   <NativeSelect
-                    aria-label="落纸目标底纹"
+                    aria-label="选择纸张样式"
                     seed="composer-stock-select"
                     value={preferredStock}
                     onChange={(e) => setPreferredStock(e.target.value as PaperStock)}
@@ -1157,7 +1236,7 @@ export function StudioPage() {
                   className="min-h-11 w-full sm:w-auto"
                 >
                   <Icon name="sparkles" size={16} />
-                  {busyStructuring ? '整理中…' : '整理落纸'}
+                  {busyStructuring ? '正在整理…' : '生成便签'}
                 </Button>
               </div>
             )}
@@ -1165,7 +1244,7 @@ export function StudioPage() {
         </DrawerContent>
       </Drawer>
 
-      {/* Swipe-to-Remove Undo Paper Slip Toast */}
+      {/* Delete Undo Paper Slip Toast */}
       {undoDelete && (
         <Paper
           role="status"
@@ -1176,7 +1255,9 @@ export function StudioPage() {
           seed="undo-slip"
           className="fixed bottom-24 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 px-4 py-2.5 font-hand text-sm font-bold text-ink lg:bottom-6"
         >
-          <span>已撕除一条待办</span>
+          <span>
+            {undoDelete.block.type === 'polaroid' ? '已删除一张图片' : '已删除一条内容'}
+          </span>
           <Button
             type="button"
             variant="outline"
@@ -1194,7 +1275,7 @@ export function StudioPage() {
             }}
           >
             <Icon name="undo-2" size={13} />
-            粘贴恢复
+            撤回恢复
           </Button>
         </Paper>
       )}
@@ -1209,6 +1290,7 @@ export function StudioPage() {
           }}
           sheet={activeSheet}
           onRequestAddPhoto={() => polaroidFileRef.current?.click()}
+          onOpenCollabShortId={onOpenCollabShortId}
           onShareUpdated={(meta) =>
             updateActiveSheet((prev) => ({
               ...prev,

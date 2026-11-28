@@ -352,12 +352,16 @@ export function SheetCanvas({
       ),
     }));
     if (sheet.shareMeta?.shortId && sheet.stock !== 'confidential_kraft') {
-      void postRelayShareOp(sheet.shareMeta.shortId, {
-        type: 'toggle_todo',
-        blockId: block.id,
-        checked: nextChecked,
-        actor: { nickname: '机主', inkColor: '#3b7a4b' },
-      }).catch(() => {});
+      void postRelayShareOp(
+        sheet.shareMeta.shortId,
+        {
+          type: 'toggle_todo',
+          blockId: block.id,
+          checked: nextChecked,
+          actor: { nickname: '机主', inkColor: '#3b7a4b' },
+        },
+        { ownerToken: sheet.shareMeta.ownerToken },
+      ).catch(() => {});
     }
   };
 
@@ -387,12 +391,16 @@ export function SheetCanvas({
       ),
     }));
     if (sheet.shareMeta?.shortId && sheet.stock !== 'confidential_kraft') {
-      void postRelayShareOp(sheet.shareMeta.shortId, {
-        type: 'add_stamp',
-        blockId,
-        stamp: newStamp,
-        actor: { nickname: '机主', inkColor: color },
-      }).catch(() => {});
+      void postRelayShareOp(
+        sheet.shareMeta.shortId,
+        {
+          type: 'add_stamp',
+          blockId,
+          stamp: newStamp,
+          actor: { nickname: '机主', inkColor: color },
+        },
+        { ownerToken: sheet.shareMeta.ownerToken },
+      ).catch(() => {});
     }
   };
 
@@ -434,12 +442,16 @@ export function SheetCanvas({
       sheet.shareMeta.allowGuestAppend &&
       sheet.stock !== 'confidential_kraft'
     ) {
-      void postRelayShareOp(sheet.shareMeta.shortId, {
-        type: 'append_todo',
-        blockId: newBlockId,
-        todoText: txt,
-        actor: { nickname: '机主', inkColor: '#3b7a4b' },
-      }).catch(() => {});
+      void postRelayShareOp(
+        sheet.shareMeta.shortId,
+        {
+          type: 'append_todo',
+          blockId: newBlockId,
+          todoText: txt,
+          actor: { nickname: '机主', inkColor: '#3b7a4b' },
+        },
+        { ownerToken: sheet.shareMeta.ownerToken },
+      ).catch(() => {});
     }
   };
 
@@ -672,6 +684,39 @@ export function SheetCanvas({
                         b.id === block.id ? { ...b, image: nextImg } : b,
                       ),
                     }))
+                  }
+                  onDeleteImage={
+                    editable
+                      ? () => {
+                          onUndoableDelete?.(block);
+                          setLiveStatus('已删除一张插图');
+                          onUpdateSheet?.((prev) => {
+                            const nextBlocks = prev.blocks.filter((b) => b.id !== block.id);
+                            return {
+                              ...prev,
+                              updatedAt: Date.now(),
+                              blocks:
+                                nextBlocks.length > 0
+                                  ? nextBlocks
+                                  : [
+                                      isMemoMode
+                                        ? {
+                                            id: `n_${Date.now().toString(36)}`,
+                                            type: 'note',
+                                            spans: [{ kind: 'text', text: '在这里写下内容…' }],
+                                          }
+                                        : {
+                                            id: `b_${Date.now().toString(36)}`,
+                                            type: 'todo',
+                                            checked: false,
+                                            spans: [{ kind: 'text', text: '写下一件要办的事' }],
+                                            stamps: [],
+                                          },
+                                    ],
+                            };
+                          });
+                        }
+                      : undefined
                   }
                 />
               </li>
@@ -1005,7 +1050,7 @@ export function SheetCanvas({
               className="min-h-10"
             >
               <Icon name="image" size={16} />
-              拍立得
+              插图
             </Button>
           )}
         </form>

@@ -1,24 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" stroke-linecap="round" stroke-linejoin="round">
   <!-- Sage linen desk backdrop -->
-  <rect x="2" y="2" width="60" height="60" rx="14" fill="#A8C8BB" />
-  <!-- Upper Spiral Notebook Sheet -->
-  <g transform="rotate(-3.5 32 27)">
-    <path d="M16 9.5C26 9 40 9.2 51.5 9.6C52.5 9.6 53.2 10.4 53.2 11.4L52.8 39.2L47.8 37.2L42.8 39.8L37.6 37.5L32.4 40.0L27.2 37.3L21.8 39.6L15.8 38.1L16 11.1Z" fill="#FFFDF6" stroke="#2A2420" stroke-width="2.7" />
-    <path d="M16 11.1C16 10.0 16.8 9.5 17.8 9.5L51.3 9.6C52.3 9.6 53.2 10.3 53.2 11.4L53.0 17.6L16 17.4Z" fill="#DF6B3C" />
-    <path d="M16 17.6L53.0 17.6" stroke="#2A2420" stroke-width="2.4" />
-    <path d="M25.2 24.8L47.2 24.5" stroke="#F8DC4C" stroke-width="5.6" />
-    <path d="M24.2 24.6L26.5 26.9L30.5 22.3" stroke="#3B7A4B" stroke-width="2.8" />
-    <path d="M33.5 24.6L47.4 24.5M24.6 31.8L43.5 31.6" stroke="#2C4F9E" stroke-width="2.7" />
-    <circle cx="18.8" cy="13.8" r="1.5" fill="#2A2420" />
-    <circle cx="18.8" cy="21.5" r="1.5" fill="#2A2420" />
-    <circle cx="18.8" cy="29.2" r="1.5" fill="#2A2420" />
-    <circle cx="18.8" cy="36.2" r="1.5" fill="#2A2420" />
-    <path d="M18.4 13.3C11.2 12.3 11.2 16.1 18.1 15.2M18.4 21.0C11.2 20.0 11.2 23.8 18.1 22.9M18.4 28.7C11.2 27.7 11.2 31.5 18.1 30.6M18.4 35.7C11.2 34.7 11.2 38.5 18.1 37.6" stroke="#2A2420" stroke-width="2.3" />
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="#A8C8BB" />
+
+  <!-- Top Clamped Pad Stub + Center Binder Clip (generous safe margin inside circle/rounded bounds) -->
+  <g transform="rotate(-1.6 32 18)">
+    <path
+      d="M16.5 14.8C25.2 14.5 38.8 14.6 47.5 14.8C48.3 14.8 48.9 15.4 48.9 16.2L48.8 21.8L44.1 20.4L39.2 22.3L34.2 20.3L29.3 22.4L24.3 20.4L19.6 22.1L16.4 21.0L16.5 16.0Z"
+      fill="#DF6B3C"
+      stroke="#2A2420"
+      stroke-width="2.4"
+    />
+    <!-- Binder clip wire ears + steel jaw -->
+    <path d="M28.2 12.6L29.6 8.8H34.4L35.8 12.6" stroke="#2A2420" stroke-width="2.1" />
+    <rect x="26.0" y="12.2" width="12.0" height="5.8" rx="1.4" fill="#2A2420" />
   </g>
-  <!-- Torn-Off Bottom Stub -->
-  <g transform="rotate(4.8 35 50)">
-    <path d="M17.8 45.2L23.2 47.1L28.6 44.4L33.8 46.9L39.0 44.3L44.4 46.8L49.2 44.4L53.8 46.1L53.5 54.4C53.5 55.4 52.7 56.0 51.7 56.0L19.4 55.7C18.4 55.7 17.6 54.9 17.6 53.9Z" fill="#FBF6E9" stroke="#2A2420" stroke-width="2.6" />
-    <path d="M23.2 51.0L39.5 51.2" stroke="#C2412D" stroke-width="2.3" stroke-dasharray="3 3.6" />
-    <path d="M44.2 51.2L49.0 51.2" stroke="#DF6B3C" stroke-width="3.6" />
+
+  <!-- Torn-Off Lower Cream Sheet -->
+  <g transform="rotate(2.2 32 39)">
+    <path
+      d="M16.4 26.8L20.6 28.4L25.4 26.2L30.3 28.5L35.2 26.3L40.1 28.4L44.8 26.3L48.9 27.8L48.6 50.2C48.6 51.1 47.9 51.8 47.0 51.8L18.0 51.5C17.1 51.5 16.4 50.8 16.4 49.9Z"
+      fill="#FFFDF6"
+      stroke="#2A2420"
+      stroke-width="2.4"
+    />
+    <path d="M21.6 35.0L43.6 34.8" stroke="#F8DC4C" stroke-width="4.8" />
+    <path d="M21.0 34.9L23.1 37.0L26.8 32.8" stroke="#3B7A4B" stroke-width="2.6" />
+    <path d="M29.8 34.9L43.6 34.8M21.6 41.6L41.2 41.5M21.6 46.8L35.4 46.8" stroke="#2C4F9E" stroke-width="2.3" />
   </g>
 </svg>

@@ -16,10 +16,14 @@ export function loadAIConfig(): AIConfig {
         customModel?: string;
       };
       const normalizedMode: AIConfig['mode'] =
-        parsed.mode === 'client_direct' ? 'client_direct' : 'local_only';
+        parsed.mode === 'client_direct'
+          ? 'client_direct'
+          : parsed.mode === 'local_only'
+            ? 'local_only'
+            : 'hybrid';
       return {
         mode: normalizedMode,
-        customBaseUrl: parsed.customBaseUrl ?? 'http://127.0.0.1:11434/v1',
+        customBaseUrl: parsed.customBaseUrl ?? '',
         customApiKey: parsed.customApiKey ?? '',
         customModel: parsed.customModel ?? 'qwen2.5:7b',
       };
@@ -28,8 +32,8 @@ export function loadAIConfig(): AIConfig {
     // ignore storage errors
   }
   return {
-    mode: 'local_only',
-    customBaseUrl: 'http://127.0.0.1:11434/v1',
+    mode: 'hybrid',
+    customBaseUrl: '',
     customApiKey: '',
     customModel: 'qwen2.5:7b',
   };
@@ -39,21 +43,22 @@ export function saveAIConfig(cfg: AIConfig): void {
   localStorage.setItem(STORAGE_KEY_AI, JSON.stringify(cfg));
 }
 
-const CLIENT_SYSTEM_PROMPT = `你是「落纸 TearSheet」手绘活页排版引擎。
-输入文本已完成端侧隐私脱敏（如 [PHONE_1]、[IDCARD_1]、[STUID_1]、[WECHAT_1]、[ADDR_1]、[PICKUP_1]）。
-必须原封不动保留所有占位符，并仅输出如下 JSON 对象（不含代码块）：
-{"title":"标题","subtitle":"可选副标题","stock":"lined|grid|dot|receipt","headerStamp":{"label":"紧急|采购单|分工|通知|待办","tone":"red|marker|green|blue"},"stickers":[{"id":"s1","name":"pin|cart|clock|book|megaphone|box_package|rice_bowl","anchor":"top-right"}],"blocks":[{"id":"b1","type":"todo|note|callout","checked":false,"spans":[{"kind":"text|highlight|circled","text":"保留占位符的内容","color":"yellow"}]}]}`;
+const CLIENT_SYSTEM_PROMPT = `你是「落纸 TearSheet」便签整理助手。
+输入文本中的敏感信息已提前替换为占位标记（如 [PHONE_1]、[IDCARD_1]、[STUID_1]、[WECHAT_1]、[ADDR_1]、[PICKUP_1]）。
+请原样保留所有方括号占位标记，将内容整理为清晰易读的待办或备忘，并仅输出如下 JSON 对象（不含代码块）：
+{"title":"标题","subtitle":"可选副标题","stock":"lined|grid|dot|receipt","headerStamp":{"label":"紧急|采购单|分工|通知|待办","tone":"red|marker|green|blue"},"stickers":[{"id":"s1","name":"pin|cart|clock|book|megaphone|box_package|rice_bowl","anchor":"top-right"}],"blocks":[{"id":"b1","type":"todo|note|callout","checked":false,"spans":[{"kind":"text|highlight|circled","text":"保留占位标记的内容","color":"yellow"}]}]}`;
 
 export interface StructureResult {
   sheet: TearSheet;
-  channel: 'client_direct_llm' | 'offline_local_parser';
+  channel: 'hybrid_ai_local' | 'client_direct_llm' | 'offline_local_parser';
   fallbackNotice?: string;
 }
 
 /**
- * Pure Client-Side Privacy-Preserving Structuring Router:
- * 1. `confidential_kraft` or `local_only` or navigator offline -> 100% local deterministic rule parser (zero network!).
- * 2. `client_direct` (BYOK / LAN Ollama) -> Direct client request (CapacitorHttp on Android; never touches Relay server!).
+ * Supports three user-selectable structuring modes:
+ * 1. `hybrid` (AI + 本地协同): Runs local instant structuring first; if an AI endpoint is configured and online, refines titles, stamps, and items via AI and falls back seamlessly to the local draft if AI is unconfigured or unreachable.
+ * 2. `local_only` (仅本地整理): 100% local rule structuring with zero network requests.
+ * 3. `client_direct` (仅 AI 整理): Direct request to user's configured AI service, falling back to local draft if unreachable.
  */
 export async function structureScrubbedInput(params: {
   scrubbedText: string;
@@ -63,26 +68,43 @@ export async function structureScrubbedInput(params: {
   config?: AIConfig;
 }): Promise<StructureResult> {
   const cfg = params.config ?? loadAIConfig();
+  const localDraft = parseTextLocallyToSheet(params.scrubbedText, {
+    preferredStock: params.preferredStock,
+    seed: params.seed,
+  });
 
   if (params.preferredStock && isConfidentialSheet(params.preferredStock)) {
-    const sheet = parseTextLocallyToSheet(params.scrubbedText, {
-      preferredStock: 'confidential_kraft',
-      seed: params.seed,
-    });
     return {
-      sheet,
+      sheet: {
+        ...localDraft,
+        stock: 'confidential_kraft',
+      },
       channel: 'offline_local_parser',
-      fallbackNotice: '机密牛皮纸模式：已全程在本机完成整理',
+      fallbackNotice: '机密牛皮纸已在本机完成整理',
     };
   }
 
-  if (cfg.mode !== 'client_direct' || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  if (cfg.mode === 'local_only' || isOffline) {
     return {
-      sheet: parseTextLocallyToSheet(params.scrubbedText, {
-        preferredStock: params.preferredStock,
-        seed: params.seed,
-      }),
+      sheet: localDraft,
       channel: 'offline_local_parser',
+    };
+  }
+
+  const hasConfiguredEndpoint = Boolean(cfg.customBaseUrl.trim());
+  if (cfg.mode === 'hybrid' && !hasConfiguredEndpoint) {
+    return {
+      sheet: localDraft,
+      channel: 'offline_local_parser',
+    };
+  }
+
+  if (!hasConfiguredEndpoint) {
+    return {
+      sheet: localDraft,
+      channel: 'offline_local_parser',
+      fallbackNotice: '尚未填写 AI 接口地址，已自动使用本地整理结果',
     };
   }
 
@@ -91,16 +113,16 @@ export async function structureScrubbedInput(params: {
   }
 
   try {
-    const sheet = await callClientDirectLLM(cfg, params);
-    return { sheet, channel: 'client_direct_llm' };
-  } catch (err) {
+    const aiSheet = await callClientDirectLLM(cfg, params, localDraft);
     return {
-      sheet: parseTextLocallyToSheet(params.scrubbedText, {
-        preferredStock: params.preferredStock,
-        seed: params.seed,
-      }),
+      sheet: aiSheet,
+      channel: cfg.mode === 'hybrid' ? 'hybrid_ai_local' : 'client_direct_llm',
+    };
+  } catch {
+    return {
+      sheet: localDraft,
       channel: 'offline_local_parser',
-      fallbackNotice: `直连自定义模型未响应 (${err instanceof Error ? err.message : '网络异常'})，已无缝切换本机解析器`,
+      fallbackNotice: 'AI 服务暂未响应，已自动使用本地整理结果',
     };
   }
 }
@@ -113,17 +135,23 @@ async function callClientDirectLLM(
     preferredStock?: PaperStock;
     seed?: number;
   },
+  localDraft: TearSheet,
 ): Promise<TearSheet> {
   const base = cfg.customBaseUrl.trim().replace(/\/$/, '');
   const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
 
+  const promptText =
+    cfg.mode === 'hybrid'
+      ? `请结合以下本地初步拆分的草稿标题「${localDraft.title}」（共 ${localDraft.blocks.length} 条），进一步润色标题并优化条目拆分，保留所有占位标记：\n\n${params.scrubbedText}`
+      : params.scrubbedText;
+
   const userContent =
     params.burnedImageDataUrl && params.burnedImageDataUrl.startsWith('data:image/')
       ? [
-          { type: 'text', text: params.scrubbedText },
+          { type: 'text', text: promptText },
           { type: 'image_url', image_url: { url: params.burnedImageDataUrl } },
         ]
-      : params.scrubbedText;
+      : promptText;
 
   const tryPost = async (useStrictSchema: boolean) => {
     const bodyObj = {
@@ -164,8 +192,8 @@ async function callClientDirectLLM(
         url: endpoint,
         headers,
         data: bodyObj,
-        connectTimeout: 20000,
-        readTimeout: 40000,
+        connectTimeout: 15000,
+        readTimeout: 30000,
       });
       return {
         status: res.status,
@@ -200,20 +228,20 @@ async function callClientDirectLLM(
 
   const parsed = JSON.parse(cleaned) as Partial<TearSheet>;
   const now = Date.now();
-  const fallback = parseTextLocallyToSheet(params.scrubbedText, {
-    preferredStock: params.preferredStock,
-    seed: params.seed,
-  });
 
   return {
-    id: parsed.id || fallback.id,
-    seed: params.seed ?? parsed.seed ?? fallback.seed,
-    title: parsed.title?.trim() || fallback.title,
-    subtitle: parsed.subtitle,
-    stock: params.preferredStock ?? (parsed.stock as PaperStock) ?? fallback.stock,
-    headerStamp: parsed.headerStamp ?? fallback.headerStamp,
-    stickers: parsed.stickers?.length ? parsed.stickers : fallback.stickers,
-    blocks: Array.isArray(parsed.blocks) && parsed.blocks.length > 0 ? parsed.blocks : fallback.blocks,
+    id: parsed.id || localDraft.id,
+    seed: params.seed ?? parsed.seed ?? localDraft.seed,
+    title: parsed.title?.trim() || localDraft.title,
+    subtitle: parsed.subtitle ?? localDraft.subtitle,
+    stock: params.preferredStock ?? (parsed.stock as PaperStock) ?? localDraft.stock,
+    headerStamp: parsed.headerStamp ?? localDraft.headerStamp,
+    stickers: parsed.stickers?.length ? parsed.stickers : localDraft.stickers,
+    blocks:
+      Array.isArray(parsed.blocks) && parsed.blocks.length > 0
+        ? parsed.blocks
+        : localDraft.blocks,
+    dueAt: localDraft.dueAt,
     createdAt: now,
     updatedAt: now,
   };

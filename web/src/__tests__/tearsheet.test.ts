@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   applyScrubCandidates,
   detectPIICandidates,
@@ -13,13 +13,20 @@ import {
 import { parseTextLocallyToSheet } from '@/lib/ai/localParser';
 import { checkTickPath, sketchRectPath, tornEdgeClipPolygon } from '@/lib/ink/seededInk';
 import { applyStylePatchToRange } from '@/lib/ink/spanRangeStyler';
-import { scanDueAlarms } from '@/lib/reminder/deadlineAlarm';
+import {
+  isAlarmRingLoopActive,
+  scanDueAlarms,
+  startAlarmRingLoop,
+  stopAlarmRingLoop,
+} from '@/lib/reminder/deadlineAlarm';
 import { buildPittedTopTearSvgPath } from '@/components/sheet/TopClipTearEdge';
 import { computeBinderSheetScatter } from '@/components/sheet/BinderSheetItem';
 import { renderMarkdownToSanitizedHtml } from '@/components/common/PaperMarkdown';
 import { compareSemver } from '@/lib/about/aboutCatalog';
 import { formatRemainingRelayDuration, resolveRelayAssetUrl } from '@/lib/relay/relayClient';
-import { loadAIConfig } from '@/lib/ai/aiClient';
+import { loadAIConfig, structureScrubbedInput } from '@/lib/ai/aiClient';
+import { normalizeServerOrigin, parseRelayShareLink } from '@/lib/native/backendOrigin';
+import { loadSavedCustomStamps, rememberCustomStamp } from '@/lib/collab/persona';
 import { icons } from '@/lib/ink/art/icons';
 import { tokenize, validateArt } from '@/lib/ink/art/dsl';
 import type { TearSheet } from '@/types/sheet';
@@ -240,8 +247,77 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
 
     localStorage.setItem(
       'tearsheet_ai_config_v1',
-      JSON.stringify({ mode: 'server_default', customBaseUrl: 'http://127.0.0.1:11434/v1' }),
+      JSON.stringify({ mode: 'server_default', customBaseUrl: '' }),
     );
-    expect(loadAIConfig().mode).toBe('local_only');
+    expect(loadAIConfig().mode).toBe('hybrid');
+  });
+
+  it('loops deadline alarm chimes until manual stop or automatic timeout', () => {
+    vi.useFakeTimers();
+    try {
+      let timedOut = false;
+      startAlarmRingLoop({
+        intervalMs: 1000,
+        timeoutMs: 4500,
+        onTimeout: () => {
+          timedOut = true;
+        },
+      });
+      expect(isAlarmRingLoopActive()).toBe(true);
+
+      vi.advanceTimersByTime(3000);
+      expect(isAlarmRingLoopActive()).toBe(true);
+      expect(timedOut).toBe(false);
+
+      // Manual stop before timeout
+      stopAlarmRingLoop();
+      expect(isAlarmRingLoopActive()).toBe(false);
+      vi.advanceTimersByTime(3000);
+      expect(timedOut).toBe(false);
+
+      // Auto-timeout when left ringing
+      startAlarmRingLoop({
+        intervalMs: 1000,
+        timeoutMs: 2500,
+        onTimeout: () => {
+          timedOut = true;
+        },
+      });
+      expect(isAlarmRingLoopActive()).toBe(true);
+      vi.advanceTimersByTime(2600);
+      expect(isAlarmRingLoopActive()).toBe(false);
+      expect(timedOut).toBe(true);
+    } finally {
+      stopAlarmRingLoop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('normalizes self-hosted Relay URLs, parses share links, saves custom stamps, and runs hybrid structuring', async () => {
+    expect(normalizeServerOrigin('note.example.com/')).toBe('https://note.example.com');
+    expect(normalizeServerOrigin('192.168.1.25:8787')).toBe('http://192.168.1.25:8787');
+    expect(parseRelayShareLink('https://note.example.com/s/ab12cd34')).toEqual({
+      origin: 'https://note.example.com',
+      shortId: 'ab12cd34',
+    });
+    expect(parseRelayShareLink('note.example.com/s/xy98zw12')).toEqual({
+      origin: 'https://note.example.com',
+      shortId: 'xy98zw12',
+    });
+
+    const stamps = rememberCustomStamp('我带冰块', '#6d3fa0');
+    expect(stamps[0]).toEqual({ label: '我带冰块', color: '#6d3fa0' });
+    expect(loadSavedCustomStamps()[0]).toEqual({ label: '我带冰块', color: '#6d3fa0' });
+
+    const hybridRes = await structureScrubbedInput({
+      scrubbedText: '周五火锅采购\n1. 肥牛卷2盒\n2. 冰镇酸梅汤',
+      config: {
+        mode: 'hybrid',
+        customBaseUrl: '',
+        customApiKey: '',
+        customModel: 'qwen2.5:7b',
+      },
+    });
+    expect(hybridRes.sheet.blocks.length).toBeGreaterThanOrEqual(2);
   });
 });

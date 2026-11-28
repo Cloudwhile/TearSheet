@@ -145,6 +145,7 @@ export interface ShareMeta {
   shortId: string;
   shareUrl: string;
   ownerToken?: string;
+  hasPassword?: boolean;
   expiresAt: number;
   allowGuestAppend: boolean;
   rev: number;
@@ -206,7 +207,7 @@ export interface WSOutboundEvent {
 }
 
 export interface AIConfig {
-  mode: 'local_only' | 'client_direct';
+  mode: 'hybrid' | 'local_only' | 'client_direct';
   customBaseUrl: string;
   customApiKey: string;
   customModel: string;

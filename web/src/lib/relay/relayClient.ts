@@ -1,3 +1,4 @@
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { ShareMeta, ShareOp, TearSheet } from '@/types/sheet';
 import { assertSheetAllowsNetwork } from '@/lib/privacy/networkGuard';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
@@ -8,6 +9,7 @@ export interface PublishToRelayParams {
   sheet: TearSheet;
   expiresAt?: number;
   ttlSeconds?: number;
+  password?: string;
   allowGuestAppend: boolean;
   onProgress?: (stageLabel: string) => void;
 }
@@ -17,6 +19,7 @@ interface RelaySessionResponse {
   uploadToken: string;
   ownerToken: string;
   allowGuestAppend: boolean;
+  hasPassword?: boolean;
   expiresAt: number;
   uploadAssetUrl: string;
   commitSheetUrl: string;
@@ -33,6 +36,7 @@ interface RelayCommitResponse {
   shareUrl: string;
   rev: number;
   allowGuestAppend: boolean;
+  hasPassword?: boolean;
   expiresAt: number;
   sheet: TearSheet;
 }
@@ -40,7 +44,7 @@ interface RelayCommitResponse {
 function webpDataUrlToBlob(dataUrl: string): Blob {
   const commaIdx = dataUrl.indexOf(',');
   if (commaIdx < 0) {
-    throw new Error('无效的 WebP DataURL');
+    throw new Error('图片格式无效');
   }
   const b64 = dataUrl.slice(commaIdx + 1);
   const binStr = atob(b64);
@@ -61,18 +65,39 @@ export function resolveRelayAssetUrl(remoteUrl?: string): string {
   return `${base}${remoteUrl.startsWith('/') ? '' : '/'}${remoteUrl}`;
 }
 
-/**
- * Executes the 3-step ephemeral Relay upload workflow:
- * 1. Requests a timed Relay session (`POST /api/v1/relay/sessions`) with the client's deadline.
- * 2. Strips EXIF/burns black-tape masks and uploads each image (`POST /api/v1/relay/sessions/{id}/assets`).
- * 3. Uploads the scrubbed text & document blocks (`PUT /api/v1/relay/sessions/{id}/sheet`).
- */
+export async function fetchRelayImageAsDataUrl(remoteUrl?: string): Promise<string> {
+  const resolved = resolveRelayAssetUrl(remoteUrl);
+  if (!resolved) return '';
+  if (resolved.startsWith('data:') || resolved.startsWith('blob:')) return resolved;
+  if (!Capacitor.isNativePlatform()) return resolved;
+  try {
+    const res = await CapacitorHttp.get({
+      url: resolved,
+      responseType: 'blob',
+      connectTimeout: 8000,
+      readTimeout: 12000,
+    });
+    if (
+      res.status >= 200 &&
+      res.status < 300 &&
+      typeof res.data === 'string' &&
+      res.data.length > 0
+    ) {
+      return res.data.startsWith('data:') ? res.data : `data:image/webp;base64,${res.data}`;
+    }
+  } catch {
+    // fall back to resolved URL
+  }
+  return resolved;
+}
+
 export async function publishSheetToRelay(params: PublishToRelayParams): Promise<ShareMeta> {
-  const { sheet, expiresAt, ttlSeconds, allowGuestAppend, onProgress } = params;
+  const { sheet, expiresAt, ttlSeconds, password, allowGuestAppend, onProgress } = params;
   assertSheetAllowsNetwork(sheet, 'create_share_link');
 
   const apiBase = getApiBaseUrl();
-  onProgress?.('正在向中继服申请限时会话…');
+  const cleanPassword = password?.trim() ?? '';
+  onProgress?.('正在准备分享连接…');
 
   const sessResp = await fetch(`${apiBase}/api/v1/relay/sessions`, {
     method: 'POST',
@@ -80,6 +105,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     body: JSON.stringify({
       expiresAt,
       ttlSeconds,
+      password: cleanPassword || undefined,
       allowGuestAppend,
     }),
   });
@@ -87,7 +113,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     error?: string;
   };
   if (!sessResp.ok || !sessData.shortId || !sessData.uploadToken || !sessData.ownerToken) {
-    throw new Error(sessData.error || `申请中继会话失败 (${sessResp.status})`);
+    throw new Error(sessData.error || `创建分享失败 (${sessResp.status})`);
   }
 
   const stripped = stripSheetForShare(sheet);
@@ -99,7 +125,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     const block = imageBlocks[i];
     if (!block.image?.localDataUrl) continue;
 
-    onProgress?.(`正在像素级脱敏并上传图片 (${i + 1}/${imageBlocks.length})…`);
+    onProgress?.(`正在上传图片 (${i + 1}/${imageBlocks.length})…`);
     const burnedWebP = await burnMasksIntoWebP(
       block.image.localDataUrl,
       block.image.masks ?? [],
@@ -129,7 +155,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     block.image.masks = [];
   }
 
-  onProgress?.('正在上传活页文字并启动到期自动销毁计时器…');
+  onProgress?.('正在生成分享链接…');
   const commitResp = await fetch(`${apiBase}${sessData.commitSheetUrl}`, {
     method: 'PUT',
     headers: {
@@ -144,7 +170,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     error?: string;
   };
   if (!commitResp.ok || !commitData.shortId) {
-    throw new Error(commitData.error || `上传活页文字失败 (${commitResp.status})`);
+    throw new Error(commitData.error || `上传便签文字失败 (${commitResp.status})`);
   }
 
   const clientShareUrl = `${getPublicServerOrigin()}/s/${commitData.shortId}`;
@@ -152,6 +178,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     shortId: commitData.shortId,
     shareUrl: clientShareUrl,
     ownerToken: sessData.ownerToken,
+    hasPassword: Boolean(commitData.hasPassword || sessData.hasPassword || cleanPassword),
     expiresAt: commitData.expiresAt ?? sessData.expiresAt ?? Date.now() + 86400_000,
     allowGuestAppend: commitData.allowGuestAppend ?? allowGuestAppend,
     rev: commitData.rev ?? 1,
@@ -161,14 +188,18 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
 export async function postRelayShareOp(
   shortId: string,
   partial: Omit<ShareOp, 'opId'>,
+  auth?: { ownerToken?: string; password?: string },
 ): Promise<void> {
   const op: ShareOp = {
     ...partial,
     opId: `own_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
   };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (auth?.ownerToken) headers['X-Owner-Token'] = auth.ownerToken;
+  if (auth?.password) headers['X-Share-Password'] = auth.password;
   await fetch(`${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}/ops`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(op),
   });
 }
@@ -182,7 +213,7 @@ export async function destroyRelaySheet(shortId: string, ownerToken: string): Pr
   });
   if (!resp.ok && resp.status !== 404) {
     const d = (await resp.json().catch(() => ({}))) as { error?: string };
-    throw new Error(d.error || '提前销毁中继内容失败');
+    throw new Error(d.error || '停止分享失败');
   }
 }
 

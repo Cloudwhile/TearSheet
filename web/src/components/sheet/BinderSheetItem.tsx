@@ -158,7 +158,9 @@ export function BinderSheetItem({
                 seed={`b-chip:${sheet.id}`}
               >
                 {sheet.shareMeta
-                  ? `中继 v${sheet.shareMeta.rev}`
+                  ? sheet.shareMeta.hasPassword
+                    ? '密码分享中'
+                    : '在线分享中'
                   : sheet.sheetKind === 'memo'
                     ? '普通备忘'
                     : BINDER_STOCK_BADGE[sheet.stock]}

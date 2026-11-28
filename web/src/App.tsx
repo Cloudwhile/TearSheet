@@ -10,6 +10,7 @@ function parseCollabShortId(pathname: string): string | null {
 
 export function App() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
+  const [inAppShortId, setInAppShortId] = useState<string | null>(null);
 
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
@@ -17,14 +18,22 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  const shortId = parseCollabShortId(pathname);
+  const routeShortId = parseCollabShortId(pathname);
+  const activeShortId = inAppShortId ?? routeShortId;
 
   return (
     <InkProvider
       tier="hi"
       textures={['fibre', 'relief', 'cloud', 'slip', 'kraft', 'linen']}
     >
-      {shortId ? <CollabSheetPage shortId={shortId} /> : <StudioPage />}
+      {activeShortId ? (
+        <CollabSheetPage
+          shortId={activeShortId}
+          onBackToLocalBinder={inAppShortId ? () => setInAppShortId(null) : undefined}
+        />
+      ) : (
+        <StudioPage onOpenCollabShortId={(sid) => setInAppShortId(sid)} />
+      )}
     </InkProvider>
   );
 }

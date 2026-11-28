@@ -14,6 +14,7 @@ type memRelaySession struct {
 	shortID          string
 	uploadTokenHash  []byte
 	ownerTokenHash   []byte
+	passwordHash     []byte
 	allowGuestAppend bool
 	expiresAt        time.Time
 	createdAt        time.Time
@@ -22,6 +23,7 @@ type memRelaySession struct {
 type memShareEntry struct {
 	shortID          string
 	ownerTokenHash   []byte
+	passwordHash     []byte
 	sheetJSON        []byte
 	allowGuestAppend bool
 	rev              int64
@@ -61,10 +63,12 @@ func (m *MemoryRelayStore) CreateRelaySession(_ context.Context, in CreateRelayS
 	if !in.ExpiresAt.After(now) {
 		return RelaySession{}, ErrSessionNotFound
 	}
+	pwdHash := hashSharePassword(in.ShortID, in.Password)
 	sess := &memRelaySession{
 		shortID:          in.ShortID,
 		uploadTokenHash:  hashToken(in.UploadToken),
 		ownerTokenHash:   hashToken(in.OwnerToken),
+		passwordHash:     pwdHash,
 		allowGuestAppend: in.AllowGuestAppend,
 		expiresAt:        in.ExpiresAt,
 		createdAt:        now,
@@ -76,6 +80,7 @@ func (m *MemoryRelayStore) CreateRelaySession(_ context.Context, in CreateRelayS
 	return RelaySession{
 		ShortID:          sess.shortID,
 		AllowGuestAppend: sess.allowGuestAppend,
+		HasPassword:      len(pwdHash) > 0,
 		ExpiresAt:        sess.expiresAt,
 		CreatedAt:        sess.createdAt,
 	}, nil
@@ -99,6 +104,7 @@ func (m *MemoryRelayStore) VerifyRelayUpload(_ context.Context, shortID string, 
 	return RelaySession{
 		ShortID:          sess.shortID,
 		AllowGuestAppend: sess.allowGuestAppend,
+		HasPassword:      len(sess.passwordHash) > 0,
 		ExpiresAt:        sess.expiresAt,
 		CreatedAt:        sess.createdAt,
 	}, nil
@@ -134,6 +140,7 @@ func (m *MemoryRelayStore) CommitRelaySession(_ context.Context, shortID string,
 	entry := &memShareEntry{
 		shortID:          shortID,
 		ownerTokenHash:   sess.ownerTokenHash,
+		passwordHash:     sess.passwordHash,
 		sheetJSON:        rawJSON,
 		allowGuestAppend: sess.allowGuestAppend,
 		rev:              1,
@@ -146,10 +153,12 @@ func (m *MemoryRelayStore) CommitRelaySession(_ context.Context, shortID string,
 
 	var outSheet model.TearSheet
 	_ = json.Unmarshal(rawJSON, &outSheet)
+	decorateSheetAssetURLs(&outSheet, shortID, entry.passwordHash)
 	return ShareRecord{
 		ShortID:          shortID,
 		Sheet:            outSheet,
 		AllowGuestAppend: entry.allowGuestAppend,
+		HasPassword:      len(entry.passwordHash) > 0,
 		Rev:              entry.rev,
 		ExpiresAt:        entry.expiresAt,
 		CreatedAt:        entry.createdAt,
@@ -169,10 +178,12 @@ func (m *MemoryRelayStore) CreateShare(_ context.Context, in CreateShareInput) (
 	if !in.ExpiresAt.After(now) {
 		return ShareRecord{}, ErrShareNotFound
 	}
+	pwdHash := hashSharePassword(in.ShortID, in.Password)
 
 	entry := &memShareEntry{
 		shortID:          in.ShortID,
 		ownerTokenHash:   hashToken(in.OwnerToken),
+		passwordHash:     pwdHash,
 		sheetJSON:        rawJSON,
 		allowGuestAppend: in.AllowGuestAppend,
 		rev:              1,
@@ -188,10 +199,12 @@ func (m *MemoryRelayStore) CreateShare(_ context.Context, in CreateShareInput) (
 
 	var outSheet model.TearSheet
 	_ = json.Unmarshal(rawJSON, &outSheet)
+	decorateSheetAssetURLs(&outSheet, in.ShortID, pwdHash)
 	return ShareRecord{
 		ShortID:          in.ShortID,
 		Sheet:            outSheet,
 		AllowGuestAppend: in.AllowGuestAppend,
+		HasPassword:      len(pwdHash) > 0,
 		Rev:              1,
 		ExpiresAt:        in.ExpiresAt,
 		CreatedAt:        now,
@@ -208,9 +221,11 @@ func (m *MemoryRelayStore) GetShare(_ context.Context, shortID string) (ShareRec
 		return ShareRecord{}, ErrShareNotFound
 	}
 	rawCopy := append([]byte(nil), entry.sheetJSON...)
+	pwdCopy := append([]byte(nil), entry.passwordHash...)
 	rec := ShareRecord{
 		ShortID:          entry.shortID,
 		AllowGuestAppend: entry.allowGuestAppend,
+		HasPassword:      len(pwdCopy) > 0,
 		Rev:              entry.rev,
 		ExpiresAt:        entry.expiresAt,
 		CreatedAt:        entry.createdAt,
@@ -221,7 +236,50 @@ func (m *MemoryRelayStore) GetShare(_ context.Context, shortID string) (ShareRec
 	if err := json.Unmarshal(rawCopy, &rec.Sheet); err != nil {
 		return ShareRecord{}, err
 	}
+	decorateSheetAssetURLs(&rec.Sheet, shortID, pwdCopy)
 	return rec, nil
+}
+
+func (m *MemoryRelayStore) VerifyShareAccess(_ context.Context, shortID string, password string, ownerToken string) error {
+	now := time.Now()
+	m.mu.RLock()
+	entry, ok := m.shares[shortID]
+	if !ok || !entry.expiresAt.After(now) {
+		m.mu.RUnlock()
+		return ErrShareNotFound
+	}
+	pwdHash := append([]byte(nil), entry.passwordHash...)
+	ownHash := append([]byte(nil), entry.ownerTokenHash...)
+	m.mu.RUnlock()
+
+	if len(pwdHash) == 0 {
+		return nil
+	}
+	if ownerToken != "" && subtle.ConstantTimeCompare(ownHash, hashToken(ownerToken)) == 1 {
+		return nil
+	}
+	givenPwd := hashSharePassword(shortID, password)
+	if len(givenPwd) > 0 && subtle.ConstantTimeCompare(pwdHash, givenPwd) == 1 {
+		return nil
+	}
+	return ErrInvalidPassword
+}
+
+func (m *MemoryRelayStore) ShareAssetAccessKey(_ context.Context, shortID string) (string, bool, error) {
+	now := time.Now()
+	m.mu.RLock()
+	entry, ok := m.shares[shortID]
+	if !ok || !entry.expiresAt.After(now) {
+		m.mu.RUnlock()
+		return "", false, ErrShareNotFound
+	}
+	pwdHash := append([]byte(nil), entry.passwordHash...)
+	m.mu.RUnlock()
+
+	if len(pwdHash) == 0 {
+		return "", false, nil
+	}
+	return deriveAssetAccessKey(shortID, pwdHash), true, nil
 }
 
 func (m *MemoryRelayStore) ApplyShareOp(_ context.Context, shortID string, op model.ShareOp) (ApplyOpResult, error) {
@@ -244,11 +302,13 @@ func (m *MemoryRelayStore) ApplyShareOp(_ context.Context, shortID string, op mo
 	}
 
 	if _, exists := entry.appliedOps[op.OpID]; exists {
+		decorateSheetAssetURLs(&currentSheet, shortID, entry.passwordHash)
 		return ApplyOpResult{
 			Record: ShareRecord{
 				ShortID:          entry.shortID,
 				Sheet:            currentSheet,
 				AllowGuestAppend: entry.allowGuestAppend,
+				HasPassword:      len(entry.passwordHash) > 0,
 				Rev:              entry.rev,
 				ExpiresAt:        entry.expiresAt,
 				CreatedAt:        entry.createdAt,
@@ -278,11 +338,13 @@ func (m *MemoryRelayStore) ApplyShareOp(_ context.Context, shortID string, op mo
 
 	var outSheet model.TearSheet
 	_ = json.Unmarshal(updatedBytes, &outSheet)
+	decorateSheetAssetURLs(&outSheet, shortID, entry.passwordHash)
 	return ApplyOpResult{
 		Record: ShareRecord{
 			ShortID:          entry.shortID,
 			Sheet:            outSheet,
 			AllowGuestAppend: entry.allowGuestAppend,
+			HasPassword:      len(entry.passwordHash) > 0,
 			Rev:              entry.rev,
 			ExpiresAt:        entry.expiresAt,
 			CreatedAt:        entry.createdAt,

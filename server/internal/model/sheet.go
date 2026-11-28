@@ -177,8 +177,11 @@ func ValidateAndSanitizeSharedSheet(sheet *TearSheet) error {
 			}
 		}
 		if b.Image != nil {
-			// Masks must already be burned into pixels before upload; strip raw coordinates.
+			// Masks must already be burned into pixels before upload; strip raw coordinates & transient query keys.
 			b.Image.Masks = nil
+			if idx := strings.IndexByte(b.Image.RemoteUrl, '?'); idx >= 0 {
+				b.Image.RemoteUrl = b.Image.RemoteUrl[:idx]
+			}
 		}
 	}
 	return nil

@@ -12,6 +12,11 @@ import {
 } from '@/lib/reminder/deadlineAlarm';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
 import {
+  getConfiguredServerOrigin,
+  probeRelayServerHealth,
+  saveConfiguredServerOrigin,
+} from '@/lib/native/backendOrigin';
+import {
   APP_LICENSE,
   APP_VERSION,
   BUILTIN_RELEASE_NOTES,
@@ -42,6 +47,7 @@ import { Icon } from '@/components/ui/icon';
 
 export type SettingsSubPage =
   | 'hub'
+  | 'server'
   | 'reminder'
   | 'ai'
   | 'lexicon'
@@ -66,6 +72,7 @@ interface SettingsWorkspaceProps {
   onSaveAIConfig: (next: AIConfig) => void;
   onSaveCustomWords: (nextWords: string[]) => void;
   onResetDemoSheets: () => void;
+  onOpenShareLink?: (rawLink: string) => { ok: boolean; error?: string };
 }
 
 export function SettingsWorkspace({
@@ -83,10 +90,14 @@ export function SettingsWorkspace({
   onSaveAIConfig,
   onSaveCustomWords,
   onResetDemoSheets,
+  onOpenShareLink,
 }: SettingsWorkspaceProps) {
+  const serverHeadingId = useId();
   const reminderHeadingId = useId();
   const aiHeadingId = useId();
   const lexiconHeadingId = useId();
+  const serverUrlInputId = useId();
+  const pasteLinkInputId = useId();
   const leadInputId = useId();
   const baseUrlInputId = useId();
   const modelInputId = useId();
@@ -99,6 +110,15 @@ export function SettingsWorkspace({
   const [wordsText, setWordsText] = useState(() => customWords.join('，'));
   const [confirmReset, setConfirmReset] = useState(false);
 
+  const [serverDraft, setServerDraft] = useState<string>(() => getConfiguredServerOrigin());
+  const [probingServer, setProbingServer] = useState(false);
+  const [serverProbeFeedback, setServerProbeFeedback] = useState<{
+    ok: boolean;
+    text: string;
+  } | null>(null);
+  const [pasteShareText, setPasteShareText] = useState('');
+  const [pasteLinkError, setPasteLinkError] = useState<string | null>(null);
+
   const ossSectionId = useId();
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateState, setUpdateState] = useState<{
@@ -108,7 +128,7 @@ export function SettingsWorkspace({
     latestNote?: VersionReleaseNote;
   }>({
     status: 'idle',
-    message: '点击「检查版本更新」可实时查询 GitHub Releases 最新版本与更新说明',
+    message: '点击「检查版本更新」可在线查询最新版本与更新说明',
   });
 
   useEffect(() => {
@@ -122,6 +142,10 @@ export function SettingsWorkspace({
   useEffect(() => {
     setWordsText(customWords.join('，'));
   }, [customWords]);
+
+  useEffect(() => {
+    setServerDraft(getConfiguredServerOrigin());
+  }, [subPage]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -167,10 +191,40 @@ export function SettingsWorkspace({
     return items.sort((a, b) => a.dueAt - b.dueAt);
   }, [sheets]);
 
-  const strippedPreview = useMemo(
-    () => JSON.stringify(stripSheetForShare(currentSheet), null, 2),
-    [currentSheet],
-  );
+  const strippedSheetObj = useMemo(() => stripSheetForShare(currentSheet), [currentSheet]);
+
+  const handleServerSaveAndTest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setProbingServer(true);
+    setServerProbeFeedback(null);
+    try {
+      const result = await probeRelayServerHealth(serverDraft);
+      if (result.normalizedOrigin) {
+        saveConfiguredServerOrigin(result.normalizedOrigin);
+        setServerDraft(result.normalizedOrigin);
+      }
+      setServerProbeFeedback({
+        ok: result.ok,
+        text: result.ok
+          ? `已保存并连接成功：${result.normalizedOrigin}`
+          : `${result.message}（地址已暂存，请确认服务器已启动）`,
+      });
+    } finally {
+      setProbingServer(false);
+    }
+  };
+
+  const handleOpenPastedLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onOpenShareLink) return;
+    const res = onOpenShareLink(pasteShareText);
+    if (!res.ok) {
+      setPasteLinkError(res.error || '无法识别该分享链接');
+    } else {
+      setPasteLinkError(null);
+      setPasteShareText('');
+    }
+  };
 
   const handleReminderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,7 +265,19 @@ export function SettingsWorkspace({
   };
 
   const aiModeLabel =
-    aiConfig.mode === 'client_direct' ? '端侧直连 API/Ollama' : '纯本地离线规则';
+    aiConfig.mode === 'hybrid'
+      ? 'AI + 本地协同'
+      : aiConfig.mode === 'client_direct'
+        ? '仅 AI 整理'
+        : '仅本地整理';
+
+  const currentServerHost = (() => {
+    try {
+      return new URL(serverDraft).host;
+    } catch {
+      return serverDraft || '默认地址';
+    }
+  })();
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
@@ -240,7 +306,7 @@ export function SettingsWorkspace({
         setUpdateState({
           status: 'up_to_date',
           checkedAt: checkedTime,
-          message: `当前已是最新版本 v${APP_VERSION}（远程仓库暂无更高发行版）`,
+          message: `当前已是最新版本 v${APP_VERSION}`,
         });
         return;
       }
@@ -252,7 +318,7 @@ export function SettingsWorkspace({
       );
       const remoteNote: VersionReleaseNote = {
         version: remoteTag.startsWith('v') ? remoteTag : `v${remoteTag}`,
-        publishedAt: top.published_at ? top.published_at.slice(0, 10) : '最新签发',
+        publishedAt: top.published_at ? top.published_at.slice(0, 10) : '最新发布',
         channel: top.prerelease ? 'preview' : 'stable',
         htmlUrl: top.html_url || `${GITHUB_REPO_URL}/releases`,
         apkDownloadUrl: apkAsset?.browser_download_url,
@@ -267,7 +333,7 @@ export function SettingsWorkspace({
         setUpdateState({
           status: 'update_available',
           checkedAt: checkedTime,
-          message: `发现新版本 ${remoteNote.version}，可在下方阅读更新日志并前往下载`,
+          message: `发现新版本 ${remoteNote.version}，可在下方查看更新内容并下载`,
           latestNote: remoteNote,
         });
       } else {
@@ -282,7 +348,7 @@ export function SettingsWorkspace({
       setUpdateState({
         status: 'error',
         checkedAt: checkedTime,
-        message: `暂无法连接 GitHub Releases，以下展示本机内置 v${APP_VERSION} 版本说明`,
+        message: `暂时无法连接更新服务，以下显示当前 v${APP_VERSION} 版本说明`,
       });
     } finally {
       setCheckingUpdate(false);
@@ -294,65 +360,74 @@ export function SettingsWorkspace({
     title: string;
     desc: string;
     badge: string;
-    icon: 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive' | 'info';
+    icon: 'link' | 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive' | 'info';
     stock: 'paper' | 'pad' | 'kraft' | 'graph' | 'slip';
     tilt: number;
   }> = [
     {
-      id: 'reminder',
-      title: '截止时间与桌铃提醒',
-      desc: '设置活页与单条任务到期前提前 X 分钟响铃提醒、试听桌铃及查看近期日程',
-      badge: reminderSettings.enabled
-        ? `提前 ${reminderSettings.leadMinutes} 分钟`
-        : '已静音',
-      icon: 'bell',
+      id: 'server',
+      title: '在线分享服务',
+      desc: '填写自建分享服务器地址并测试连接，或直接粘贴好友发来的分享链接打开',
+      badge: currentServerHost,
+      icon: 'link',
       stock: 'paper',
-      tilt: -0.45,
-    },
-    {
-      id: 'ai',
-      title: 'AI 结构化落纸引擎',
-      desc: '切换纯本地离线确定性解析或端侧直连自定义 API / 局域网 Ollama（绝不经中继服转发）',
-      badge: aiModeLabel,
-      icon: 'bot',
-      stock: 'pad',
-      tilt: 0.38,
-    },
-    {
-      id: 'lexicon',
-      title: '本机自定义敏感词库',
-      desc: '登记专属姓名、房号或内部口令，乱序入纸时自动贴上黑色手撕隐私胶带',
-      badge: `${customWords.length} 个保护词`,
-      icon: 'lock',
-      stock: 'kraft',
       tilt: -0.35,
     },
     {
+      id: 'reminder',
+      title: '到期闹铃提醒',
+      desc: '设置提前多少分钟响铃提醒（响铃将持续循环，直到手动按停或满 1 分钟自动停下）',
+      badge: reminderSettings.enabled
+        ? `提前 ${reminderSettings.leadMinutes} 分钟`
+        : '已关闭',
+      icon: 'bell',
+      stock: 'slip',
+      tilt: 0.36,
+    },
+    {
+      id: 'ai',
+      title: '智能整理方式',
+      desc: '支持「AI + 本地协同」「仅本地整理」与「仅 AI 整理」三种模式自由切换',
+      badge: aiModeLabel,
+      icon: 'bot',
+      stock: 'pad',
+      tilt: -0.32,
+    },
+    {
+      id: 'lexicon',
+      title: '隐私保护词',
+      desc: '添加不想对外泄露的姓名、房号或暗号，整理便签时自动贴上黑胶带遮住',
+      badge: `${customWords.length} 个词条`,
+      icon: 'lock',
+      stock: 'kraft',
+      tilt: 0.34,
+    },
+    {
       id: 'inspector',
-      title: '隐私脱敏核验',
-      desc: '查看最近一次敏感文本替换结果，以及上传限时中继服前剥离后的报文',
-      badge: '本机核验',
+      title: '分享隐私预览',
+      desc: '直观查看当前便签对外分享时的真实内容，确认遮住的隐私不会被发出去',
+      badge: '随时可查',
       icon: 'shield-check',
       stock: 'graph',
-      tilt: 0.42,
+      tilt: -0.28,
     },
     {
       id: 'data',
-      title: '本地活页备份与样张管理',
-      desc: '导出本机全部手绘活页 JSON 离线备份，或一键恢复初始演示活页夹',
-      badge: `共 ${sheets.length} 张活页`,
+      title: '本地备份与恢复',
+      desc: '将手机或电脑里的全部便签导出为备份文件，或一键恢复初始示例便签',
+      badge: `共 ${sheets.length} 张便签`,
       icon: 'archive',
       stock: 'slip',
-      tilt: -0.3,
+      tilt: 0.28,
     },
     {
       id: 'about',
       title: '关于',
-      desc: '查看落纸品牌标志、当前版本与版本更新说明（Markdown 渲染）、开源协议及组件致谢',
+      desc: '查看落纸图标、当前版本与更新说明、开源许可及致谢信息',
       badge: `v${APP_VERSION}`,
       icon: 'info',
       stock: 'paper',
-      tilt: 0.34,
+      tilt: -0.24,
     },
   ];
 
@@ -384,7 +459,7 @@ export function SettingsWorkspace({
               className="hidden min-h-9 px-2.5 text-sm lg:inline-flex"
             >
               <Icon name="arrow-left" size={15} />
-              返回活页
+              返回便签
             </Button>
           </>
         ) : (
@@ -413,7 +488,7 @@ export function SettingsWorkspace({
               onClick={onBackToWorkspace}
               className="hidden lg:inline-flex"
             >
-              返回活页
+              返回便签
             </Button>
           </>
         )}
@@ -469,6 +544,169 @@ export function SettingsWorkspace({
         </ul>
       )}
 
+      {subPage === 'server' && (
+        <div className="space-y-4">
+          <Paper
+            as="section"
+            stock="paper"
+            rules="pad"
+            edge={{ bottom: 'torn' }}
+            tape="top"
+            shadow="paper"
+            tilt={-0.14}
+            seed="sheet-settings-server"
+            className="space-y-5 px-5 pt-7 pb-8 sm:px-8"
+          >
+            <header>
+              <h1
+                id={serverHeadingId}
+                tabIndex={-1}
+                className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink"
+              >
+                <Icon name="link" size={22} className="text-ink-you" />
+                在线分享服务
+              </h1>
+              <p className="mt-1 font-hand text-sm text-ink-soft">
+                如果你部署了自己的落纸分享服务端，填写域名或地址即可在手机端直接生成在线分享链接、同步桌面小组件。
+              </p>
+            </header>
+
+            <form
+              onSubmit={handleServerSaveAndTest}
+              aria-labelledby={serverHeadingId}
+              className="space-y-3"
+            >
+              <div className="space-y-1.5">
+                <Label htmlFor={serverUrlInputId} className="block font-hand text-sm font-bold text-ink">
+                  分享服务器地址（URL）：
+                </Label>
+                <Input
+                  id={serverUrlInputId}
+                  name="relayServerUrl"
+                  type="url"
+                  autoCorrect="off"
+                  autoCapitalize="none"
+                  spellCheck={false}
+                  seed="settings-server-url"
+                  value={serverDraft}
+                  onChange={(e) => {
+                    setServerDraft(e.target.value);
+                    if (serverProbeFeedback) setServerProbeFeedback(null);
+                  }}
+                  placeholder="例如：https://note.example.com 或 http://192.168.1.10:8787"
+                  className="font-mono text-sm"
+                />
+                <p className="font-hand text-xs text-ink-muted">
+                  直接输入域名会自动补全 https://；局域网调试填写内网地址与端口即可。
+                </p>
+              </div>
+
+              {serverProbeFeedback && (
+                <Paper
+                  stock={serverProbeFeedback.ok ? 'sticky-green' : 'sticky-pink'}
+                  rules="none"
+                  shadow="slip"
+                  tilt={false}
+                  role="status"
+                  className={`px-3.5 py-2 font-hand text-xs font-bold ${
+                    serverProbeFeedback.ok ? 'text-ink' : 'text-red'
+                  }`}
+                >
+                  {serverProbeFeedback.text}
+                </Paper>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  seed="reset-server-origin"
+                  onClick={() => {
+                    saveConfiguredServerOrigin('');
+                    const def = getConfiguredServerOrigin();
+                    setServerDraft(def);
+                    setServerProbeFeedback({
+                      ok: true,
+                      text: `已恢复默认服务器地址：${def}`,
+                    });
+                  }}
+                >
+                  恢复默认
+                </Button>
+                <Button
+                  type="submit"
+                  variant="default"
+                  size="default"
+                  disabled={probingServer}
+                  seed="test-save-server-btn"
+                >
+                  <Icon name="wifi" size={15} />
+                  {probingServer ? '正在检测连接…' : '测试连接并保存'}
+                </Button>
+              </div>
+            </form>
+          </Paper>
+
+          {onOpenShareLink && (
+            <IndexCard
+              hole={false}
+              flag="sky"
+              stack={1}
+              tilt={0.16}
+              seed="open-share-link-card"
+              className="min-h-0 max-w-none space-y-3 px-5 pt-4 pb-5 text-sm leading-6"
+            >
+              <IndexCardHeader className="h-auto pb-0.5">
+                <IndexCardTitle className="flex items-center gap-2 text-[1.45rem]">
+                  <Icon name="arrow-up-right" size={18} className="text-ink-you" />
+                  打开好友发来的分享链接
+                </IndexCardTitle>
+              </IndexCardHeader>
+              <IndexCardContent>
+                <form onSubmit={handleOpenPastedLink} className="space-y-2.5">
+                  <Label htmlFor={pasteLinkInputId} className="block font-hand text-xs text-ink-soft">
+                    粘贴完整分享链接（客户端会自动识别并记住该链接所属的服务器地址）：
+                  </Label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Input
+                      id={pasteLinkInputId}
+                      name="pastedShareUrl"
+                      type="text"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      seed="paste-share-url-in"
+                      value={pasteShareText}
+                      onChange={(e) => {
+                        setPasteShareText(e.target.value);
+                        if (pasteLinkError) setPasteLinkError(null);
+                      }}
+                      placeholder="https://note.example.com/s/xxxxxx"
+                      className="min-w-[13rem] flex-1 font-mono text-xs"
+                    />
+                    <Button
+                      type="submit"
+                      variant="secondary"
+                      size="default"
+                      disabled={!pasteShareText.trim()}
+                      seed="open-pasted-share-btn"
+                    >
+                      立即打开
+                    </Button>
+                  </div>
+                  {pasteLinkError && (
+                    <p role="alert" className="font-hand text-xs font-bold text-red">
+                      {pasteLinkError}
+                    </p>
+                  )}
+                </form>
+              </IndexCardContent>
+            </IndexCard>
+          )}
+        </div>
+      )}
+
       {subPage === 'reminder' && (
         <Paper
           as="section"
@@ -491,20 +729,20 @@ export function SettingsWorkspace({
                   className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink"
                 >
                   <Icon name="bell" size={22} className="text-marker" />
-                  截止时间与桌铃提醒
+                  到期闹铃提醒
                 </h1>
                 <p className="mt-1 font-hand text-sm text-ink-soft">
-                  为整张活页或任意单条待办设定截止时间，结束前提前 X 分钟自动敲响清脆桌铃。
+                  到达提醒时间后闹铃会一直循环播放，直到你点击「停止响铃」或响满 1 分钟自动超时停下。
                 </p>
               </div>
               <Badge variant="secondary" seed="rem-status-badge">
-                {remDraft.enabled ? `提前 ${remDraft.leadMinutes} 分钟响铃` : '提醒已静音'}
+                {remDraft.enabled ? `提前 ${remDraft.leadMinutes} 分钟` : '已关闭'}
               </Badge>
             </header>
 
             <fieldset className="space-y-4">
               <legend className="font-hand text-sm font-bold text-ink">
-                一、响铃开关与提前分钟数
+                一、闹铃开关与提前时间
               </legend>
 
               <div className="flex flex-wrap items-center justify-between gap-3 py-1">
@@ -518,7 +756,7 @@ export function SettingsWorkspace({
                     }
                   />
                   <Label htmlFor="reminder-enable-switch" className="cursor-pointer text-base font-bold text-ink">
-                    启用截止时间桌铃与系统通知提醒
+                    开启截止时间循环闹铃与通知提醒
                   </Label>
                 </div>
 
@@ -538,13 +776,13 @@ export function SettingsWorkspace({
                   }}
                 >
                   <Icon name="volume-2" size={15} />
-                  试听清脆桌铃
+                  试听铃声
                 </Button>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor={leadInputId} className="block text-sm font-bold text-ink">
-                  截止时间结束前提前多少分钟响铃（0 – 1440 分钟）：
+                  在截止前多少分钟开始响铃（0 – 1440 分钟）：
                 </Label>
                 <div className="flex flex-wrap items-center gap-2.5">
                   <Input
@@ -565,11 +803,11 @@ export function SettingsWorkspace({
                     }}
                     className="ll-num w-24 text-center font-bold"
                   />
-                  <span className="font-hand text-sm text-ink-soft">分钟前自动响铃</span>
+                  <span className="font-hand text-sm text-ink-soft">分钟前开始响铃</span>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="font-hand text-xs text-ink-muted">常用预设：</span>
+                  <span className="font-hand text-xs text-ink-muted">快捷选择：</span>
                   {LEAD_MINUTE_PRESETS.map((m) => (
                     <Button
                       key={m}
@@ -591,7 +829,7 @@ export function SettingsWorkspace({
             <div className="flex items-center justify-end gap-2 pt-1">
               <Button type="submit" variant="default" size="default" seed="save-reminder-sheet">
                 <Icon name="save" size={15} />
-                保存响铃设置
+                保存闹铃设置
               </Button>
             </div>
           </form>
@@ -599,12 +837,12 @@ export function SettingsWorkspace({
           <div className="mt-6 border-t border-dashed border-pencil-mark pt-4">
             <h2 className="flex items-center gap-1.5 font-hand text-sm font-bold text-ink">
               <Icon name="calendar-check" size={16} className="text-green" />
-              二、活页夹近期截止日程一览（共 {upcomingDeadlines.length} 项）
+              二、近期截止日程（共 {upcomingDeadlines.length} 项）
             </h2>
 
             {upcomingDeadlines.length === 0 ? (
               <p className="mt-2 font-hand text-sm text-ink-muted">
-                当前暂无设置截止时间的活页或任务。打开任意活页点击「设整页截止时间」或单行待办菜单即可添加。
+                当前还没有设置截止时间的便签或待办。打开任意便签点击顶部时间按钮即可添加。
               </p>
             ) : (
               <ul className="mt-2.5 space-y-2">
@@ -640,7 +878,7 @@ export function SettingsWorkspace({
                           seed={`jmp:${item.key}`}
                           onClick={() => onJumpToSheet(item.sheetId)}
                         >
-                          翻到此页
+                          查看此页
                           <Icon name="arrow-right" size={12} />
                         </Button>
                       </div>
@@ -674,28 +912,33 @@ export function SettingsWorkspace({
                 className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink"
               >
                 <Icon name="bot" size={22} className="text-ink-you" />
-                AI 结构化落纸引擎
+                智能整理方式
               </h1>
               <p className="mt-1 font-hand text-sm text-ink-soft">
-                选择文本整理引擎，敏感信息均在设备本地预先替换为占位符。
+                选择粘贴杂乱文字时的整理方式；无论哪种方式，手机号、地址等敏感信息都会先在设备本地遮住。
               </p>
             </header>
 
             <fieldset className="space-y-3">
               <legend className="font-hand text-sm font-bold text-ink">
-                排版引擎模式：
+                整理模式：
               </legend>
 
               {[
                 {
+                  id: 'hybrid' as const,
+                  title: 'AI + 本地协同（推荐）',
+                  desc: '先在设备本地快速拆分清单与重点；若配置了 AI 接口则自动润色标题与排版，断网或未填接口时自动使用本地结果。',
+                },
+                {
                   id: 'local_only' as const,
-                  title: '纯本地离线确定性规则引擎（默认 · 零外发）',
-                  desc: '100% 在本机毫秒级完成清单拆分、重点圈画与隐私胶带替换，无需配置密钥。',
+                  title: '仅本地整理',
+                  desc: '完全在手机或电脑本地完成分行、清单提取与重点标记，无需联网，也无需填写任何接口。',
                 },
                 {
                   id: 'client_direct' as const,
-                  title: '端侧直连自定义 API / 局域网 Ollama',
-                  desc: '由手机或浏览器直接请求你填写的模型接口（Android 原生走 CapacitorHttp），不经中继服务器。',
+                  title: '仅 AI 整理',
+                  desc: '使用你填写的 AI 服务直接进行智能归纳排版；若网络暂时不通会自动用本地整理兜底。',
                 },
               ].map((opt) => {
                 const selected = aiDraft.mode === opt.id;
@@ -732,7 +975,7 @@ export function SettingsWorkspace({
               })}
             </fieldset>
 
-            {aiDraft.mode === 'client_direct' && (
+            {(aiDraft.mode === 'hybrid' || aiDraft.mode === 'client_direct') && (
               <IndexCard
                 hole={false}
                 flag="tangerine"
@@ -742,19 +985,19 @@ export function SettingsWorkspace({
                 className="min-h-0 max-w-none space-y-3.5 px-5 pt-4 pb-5 text-sm leading-6"
               >
                 <div className="flex items-center gap-1.5 font-hand text-xs font-bold text-ink-you">
-                  <Icon name="shield-alert" size={16} />
-                  <span>下方内网地址与密钥仅保存在本机 localStorage，永不上传落纸后端</span>
+                  <Icon name="shield-check" size={16} />
+                  <span>接口地址与密钥仅保存在你自己的设备中，不会上传到分享服务器</span>
                 </div>
 
                 <div className="space-y-1">
                   <Label htmlFor={baseUrlInputId} className="block text-sm font-bold text-ink">
-                    OpenAI 兼容接口地址 BaseURL（必填，如 http://192.168.1.8:11434/v1）
+                    AI 服务接口 URL（{aiDraft.mode === 'client_direct' ? '必填' : '选填，留空则自动使用本地整理'}）
                   </Label>
                   <Input
                     id={baseUrlInputId}
                     name="customBaseUrl"
                     type="url"
-                    required
+                    required={aiDraft.mode === 'client_direct'}
                     autoCorrect="off"
                     autoCapitalize="none"
                     spellCheck={false}
@@ -763,13 +1006,14 @@ export function SettingsWorkspace({
                     onChange={(e) =>
                       setAiDraft((prev) => ({ ...prev, customBaseUrl: e.target.value }))
                     }
+                    placeholder="例如：https://api.deepseek.com/v1 或 http://192.168.1.8:11434/v1"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                   <div className="space-y-1">
                     <Label htmlFor={modelInputId} className="block text-sm font-bold text-ink">
-                      模型名称（如 qwen2.5:7b）
+                      模型名称
                     </Label>
                     <Input
                       id={modelInputId}
@@ -783,14 +1027,14 @@ export function SettingsWorkspace({
                       onChange={(e) =>
                         setAiDraft((prev) => ({ ...prev, customModel: e.target.value }))
                       }
-                      placeholder="qwen2.5:7b / deepseek-chat"
+                      placeholder="deepseek-chat / qwen2.5:7b"
                     />
                   </div>
 
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
                       <Label htmlFor={apiKeyInputId} className="text-sm font-bold text-ink">
-                        API Key（Ollama 可留空）
+                        API Key（本地模型可留空）
                       </Label>
                       <button
                         type="button"
@@ -825,7 +1069,7 @@ export function SettingsWorkspace({
             <div className="flex justify-end pt-1">
               <Button type="submit" variant="default" size="default" seed="save-ai-sheet">
                 <Icon name="save" size={15} />
-                保存 AI 引擎设置
+                保存整理设置
               </Button>
             </div>
           </form>
@@ -853,16 +1097,16 @@ export function SettingsWorkspace({
                 className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink"
               >
                 <Icon name="lock" size={22} className="text-red" />
-                本机自定义敏感词库
+                隐私保护词
               </h1>
               <p className="mt-1 font-hand text-sm text-ink-soft">
-                除内置手机号、身份证、银行卡、学号与取件码规则外，你可添加专属敏感词，入纸时自动替换为 [CUSTOM_n] 黑胶带。
+                除了自动识别手机号、身份证、邮箱、学号和取件码外，你还可以把不想对外公开的名字、寝室号或暗号加到这里，生成便签时会自动贴上黑胶带遮住。
               </p>
             </header>
 
             <div className="space-y-2">
               <Label htmlFor={wordsInputId} className="block text-sm font-bold text-ink">
-                自定义敏感词列表（以逗号、分号或换行分隔，每项至少 2 个字）：
+                需要自动遮住的词语（用逗号、分号或换行隔开，每项至少 2 个字）：
               </Label>
               <Textarea
                 id={wordsInputId}
@@ -872,13 +1116,13 @@ export function SettingsWorkspace({
                 seed="privacy-words-textarea"
                 value={wordsText}
                 onChange={(e) => setWordsText(e.target.value)}
-                placeholder="例如：张老师、西区3栋405、内网门禁口令"
+                placeholder="例如：张老师、西区3栋405、门禁密码"
               />
             </div>
 
             {customWords.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-hand text-xs text-ink-soft">已生效词条（点击可移除）：</span>
+                <span className="font-hand text-xs text-ink-soft">已添加词条（点击可删除）：</span>
                 {customWords.map((w) => (
                   <Badge asChild key={w} variant="secondary" size="sm" seed={`cw:${w}`}>
                     <button
@@ -901,7 +1145,7 @@ export function SettingsWorkspace({
             <div className="flex justify-end">
               <Button type="submit" variant="default" size="default" seed="save-words-sheet">
                 <Icon name="save" size={15} />
-                保存本机敏感词库
+                保存隐私保护词
               </Button>
             </div>
           </form>
@@ -920,54 +1164,19 @@ export function SettingsWorkspace({
           <IndexCardHeader className="h-auto pb-1">
             <IndexCardTitle className="flex items-center gap-2 text-[1.55rem]">
               <Icon name="shield-check" size={20} className="text-green" />
-              端侧四层零明文防线透视台
+              分享隐私预览
             </IndexCardTitle>
             <Badge variant="outline" size="sm" seed="audit-ch-badge">
               {currentSheet.stock === 'confidential_kraft'
-                ? '机密牛皮纸 · 0 字节出端'
-                : lastAudit?.usedChannel === 'client_direct_llm'
-                  ? '端侧直连模型'
-                  : '纯本地离线引擎'}
+                ? '机密牛皮纸 · 仅存本机'
+                : '被黑胶带遮住的文字不会对外发送'}
             </Badge>
           </IndexCardHeader>
 
           <IndexCardContent className="space-y-4">
             <div>
-              <h2 className="font-hand text-xs font-bold text-ink">
-                最近一次整理前脱敏报文
-              </h2>
-              {lastAudit ? (
-                <div className="mt-1.5 space-y-2">
-                  {lastAudit.vaultEntries.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {lastAudit.vaultEntries.map((v) => (
-                        <Badge key={v.token} variant="default" size="sm" seed={`vt:${v.token}`}>
-                          {v.token} ⇐ {v.maskedPreview}
-                        </Badge>
-                      ))}
-                    </div>
-                  )}
-                  <Paper
-                    stock="slip"
-                    rules="none"
-                    shadow="slip"
-                    tilt={false}
-                    seed="audit-ai-pre"
-                    className="overflow-x-auto p-3 font-mono text-xs leading-5 whitespace-pre-wrap text-ink"
-                  >
-                    {lastAudit.scrubbedSentToAI}
-                  </Paper>
-                </div>
-              ) : (
-                <p className="mt-1 font-hand text-xs text-ink-muted">
-                  点击「乱序入纸」粘贴任意含手机号/身份证/取件码文本落纸后，此处将实时展示发往大模型的真实占位符报文。
-                </p>
-              )}
-            </div>
-
-            <div>
-              <h2 className="font-hand text-xs font-bold text-ink">
-                当前活页「{currentSheet.title}」上传中继服前的脱敏结构
+              <h2 className="font-hand text-sm font-bold text-ink">
+                当前便签「{currentSheet.title}」对外分享时别人能看到的内容：
               </h2>
               <Paper
                 stock="slip"
@@ -975,12 +1184,48 @@ export function SettingsWorkspace({
                 edge={{ bottom: 'torn' }}
                 shadow="slip"
                 tilt={false}
-                seed="audit-pg-json"
-                className="mt-1.5 max-h-64 overflow-auto p-3 pb-5 font-mono text-xs leading-5 text-ink"
+                seed="audit-readable-preview"
+                className="mt-2 space-y-2 p-4 pb-5 font-hand text-sm text-ink"
               >
-                <pre className="m-0 whitespace-pre-wrap">{strippedPreview}</pre>
+                <div className="font-script text-lg font-bold">{strippedSheetObj.title}</div>
+                {strippedSheetObj.blocks.map((b) => {
+                  if (b.type === 'polaroid') {
+                    return (
+                      <div key={b.id} className="text-xs text-ink-soft">
+                        [插图{b.image?.caption ? `：${b.image.caption}` : ''} · 涂抹遮挡处将永久覆盖]
+                      </div>
+                    );
+                  }
+                  const line = (b.spans ?? [])
+                    .map((sp) => (sp.kind === 'redacted' || sp.masked ? '████（已隐去）' : sp.text ?? ''))
+                    .join('');
+                  if (!line) return null;
+                  return (
+                    <div key={b.id} className="leading-6">
+                      {b.type === 'todo' ? `□ ${line}` : line}
+                    </div>
+                  );
+                })}
               </Paper>
             </div>
+
+            {lastAudit && (
+              <div>
+                <h2 className="font-hand text-xs font-bold text-ink-soft">
+                  最近一次智能入纸时的隐私遮挡记录：
+                </h2>
+                <Paper
+                  stock="slip"
+                  rules="none"
+                  shadow="slip"
+                  tilt={false}
+                  seed="audit-ai-pre"
+                  className="mt-1.5 overflow-x-auto p-3 font-hand text-xs leading-5 whitespace-pre-wrap text-ink-soft"
+                >
+                  {lastAudit.scrubbedSentToAI}
+                </Paper>
+              </div>
+            )}
           </IndexCardContent>
         </IndexCard>
       )}
@@ -1000,20 +1245,20 @@ export function SettingsWorkspace({
           <header>
             <h1 className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink">
               <Icon name="archive" size={22} className="text-ink" />
-              本地活页备份与样张管理
+              本地备份与恢复
             </h1>
             <p className="mt-1 font-hand text-sm text-ink-soft">
-              所有未撕下分享的活页均 100% 存储在你的设备本地，随时可导出 JSON 归档。
+              日常便签默认保存在你的设备本地，你可以随时导出备份文件留存。
             </p>
           </header>
 
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-dashed border-pencil-mark pb-4">
             <div>
               <div className="font-hand text-base font-bold text-ink">
-                导出本机全部活页备份（共 {sheets.length} 张）
+                导出全部便签备份（共 {sheets.length} 张）
               </div>
               <div className="font-hand text-xs text-ink-soft">
-                生成包含完整手绘样式、截止时间与本机批注的 JSON 文件
+                保存为 JSON 备份文件，包含便签内容、样式与截止时间
               </div>
             </div>
             <Button
@@ -1024,17 +1269,17 @@ export function SettingsWorkspace({
               onClick={handleExportBackupJson}
             >
               <Icon name="download" size={15} />
-              导出 JSON 备份
+              导出备份
             </Button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <div>
               <div className="font-hand text-base font-bold text-ink">
-                恢复初始演示活页样张
+                恢复初始示例便签
               </div>
               <div className="font-hand text-xs text-ink-soft">
-                重置为预置的宿舍采买、项目分工、随笔备忘与机密牛皮纸样张
+                重置为最初的宿舍采买、项目分工、读书随笔与机密牛皮纸示例
               </div>
             </div>
             {!confirmReset ? (
@@ -1046,7 +1291,7 @@ export function SettingsWorkspace({
                 onClick={() => setConfirmReset(true)}
               >
                 <Icon name="rotate-ccw-clock" size={14} />
-                恢复预置样张
+                恢复示例便签
               </Button>
             ) : (
               <div className="flex items-center gap-2">
@@ -1069,7 +1314,7 @@ export function SettingsWorkspace({
                   }}
                 >
                   <Icon name="trash" size={14} />
-                  确认重置
+                  确认恢复
                 </Button>
               </div>
             )}
@@ -1095,7 +1340,7 @@ export function SettingsWorkspace({
               <TearSheetLogo
                 variant="full"
                 badgeText={`v${APP_VERSION}`}
-                subtitle="手绘活页便笺 · 限时图文中继"
+                subtitle="手绘活页便签 · 限时在线协作"
               />
               <Badge variant="secondary" seed="about-lic-badge">
                 {APP_LICENSE}
@@ -1106,7 +1351,7 @@ export function SettingsWorkspace({
               <div className="flex items-baseline justify-between gap-2">
                 <dt className="font-bold text-ink">当前版本</dt>
                 <dd className="ll-num text-ink-soft">
-                  v{APP_VERSION}（{Capacitor.isNativePlatform() ? 'Android 客户端' : 'Web 工作台'}）
+                  v{APP_VERSION}（{Capacitor.isNativePlatform() ? 'Android 客户端' : '网页工作台'}）
                 </dd>
               </div>
               <div className="flex items-baseline justify-between gap-2">
@@ -1114,7 +1359,7 @@ export function SettingsWorkspace({
                 <dd className="text-ink-soft">GNU AGPL v3.0</dd>
               </div>
               <div className="flex items-baseline justify-between gap-2">
-                <dt className="font-bold text-ink">源码仓库</dt>
+                <dt className="font-bold text-ink">项目主页</dt>
                 <dd className="truncate">
                   <a
                     href={GITHUB_REPO_URL}
@@ -1127,7 +1372,7 @@ export function SettingsWorkspace({
                 </dd>
               </div>
               <div className="flex items-baseline justify-between gap-2">
-                <dt className="font-bold text-ink">容器镜像</dt>
+                <dt className="font-bold text-ink">官方镜像</dt>
                 <dd className="truncate font-mono text-xs text-ink-soft">{GHCR_IMAGE_REF}</dd>
               </div>
             </dl>
@@ -1149,7 +1394,7 @@ export function SettingsWorkspace({
               <div>
                 <h2 className="flex items-center gap-2 font-script text-[1.55rem] leading-7 font-bold text-ink">
                   <Icon name="sparkles" size={19} className="text-marker" />
-                  版本更新与发行说明
+                  版本更新与说明
                 </h2>
                 <p className="mt-1 flex items-center gap-1.5 font-hand text-xs text-ink-soft sm:text-sm">
                   <Icon
@@ -1171,7 +1416,7 @@ export function SettingsWorkspace({
                   />
                   <span>
                     {updateState.message}
-                    {updateState.checkedAt ? `（核验于 ${updateState.checkedAt}）` : ''}
+                    {updateState.checkedAt ? `（检查于 ${updateState.checkedAt}）` : ''}
                   </span>
                 </p>
               </div>
@@ -1185,7 +1430,7 @@ export function SettingsWorkspace({
                       rel="noopener noreferrer"
                     >
                       <Icon name="download" size={14} />
-                      获取 {updateState.latestNote.version}
+                      下载 {updateState.latestNote.version}
                     </a>
                   </Button>
                 )}
@@ -1253,16 +1498,16 @@ export function SettingsWorkspace({
             <IndexCardHeader className="h-auto pb-1">
               <IndexCardTitle id={ossSectionId} className="flex items-center gap-2 text-[1.5rem]">
                 <Icon name="book-open" size={19} className="text-ink-you" />
-                开源组件与许可致谢
+                开源组件致谢
               </IndexCardTitle>
               <Badge variant="outline" size="sm" seed="oss-count-chip">
-                共 {OPEN_SOURCE_COMPONENTS.length} 项核心依赖
+                共 {OPEN_SOURCE_COMPONENTS.length} 项开源组件
               </Badge>
             </IndexCardHeader>
 
             <IndexCardContent className="space-y-2">
               <p className="font-hand text-xs text-ink-soft sm:text-sm">
-                落纸基于自由与开源软件构建，轻点任意组件条目可展开查看其职责、上游仓库与版权许可声明。
+                落纸基于开源软件构建，点击任意条目可展开查看其用途与开源许可协议。
               </p>
 
               <div className="ts-oss-accordion pt-1">
@@ -1283,7 +1528,7 @@ export function SettingsWorkspace({
                       <p>{comp.usage}</p>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
                         <span>
-                          所属层级：<strong className="text-ink">{comp.layer}</strong> · {comp.copyright}
+                          分类：<strong className="text-ink">{comp.layer}</strong> · {comp.copyright}
                         </span>
                         <a
                           href={comp.homepage}
@@ -1291,7 +1536,7 @@ export function SettingsWorkspace({
                           rel="noopener noreferrer"
                           className="font-bold text-ink-you underline underline-offset-2"
                         >
-                          访问项目主页 ↗
+                          查看主页 ↗
                         </a>
                       </div>
                     </div>

@@ -60,7 +60,7 @@ func SecurityAndPrivacyHeaders(allowedOrigin string) func(http.Handler) http.Han
 				w.Header().Set("Vary", "Origin")
 			}
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Owner-Token, X-Upload-Token")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Owner-Token, X-Upload-Token, X-Share-Password")
 
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)

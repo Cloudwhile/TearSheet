@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type {
   HighlightColor,
   ImageBlock,
@@ -13,10 +13,10 @@ import { Tape } from '@/components/ui/tape';
 import { Stamp } from '@/components/ui/stamp';
 import { Sticker, type StickerName as InkStickerName } from '@/components/ui/sticker';
 import { Mascot, type MascotPose } from '@/components/ui/mascot';
-import { Polaroid, PolaroidCaption, PolaroidImage } from '@/components/ui/polaroid';
+import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
-import { resolveRelayAssetUrl } from '@/lib/relay/relayClient';
+import { fetchRelayImageAsDataUrl, resolveRelayAssetUrl } from '@/lib/relay/relayClient';
 
 export function HandCheckbox({
   checked,
@@ -85,7 +85,7 @@ export function InlineSpanView({
         <button
           type="button"
           onClick={() => setPeeked(false)}
-          title="点击重新贴回手撕黑色隐私胶带"
+          title="点击重新贴上隐私胶带遮住"
           className="mx-0.5 inline-flex min-h-[30px] items-center gap-1 rounded border border-dashed border-pencil-mark bg-sticky-yellow/65 px-2 py-0.5 font-hand text-[15px] font-bold text-ink transition-transform active:scale-95"
         >
           <span>{span.text}</span>
@@ -105,8 +105,8 @@ export function InlineSpanView({
         <button
           type="button"
           onClick={() => setPeeked(true)}
-          title="本机自用：轻点揭开隐私黑胶带查看原文（撕页分享时将物理剔除）"
-          aria-label="隐私胶带已遮蔽敏感内容，点击在本机揭开查看"
+          title="点击查看被遮住的内容（对外分享时会自动隐去）"
+          aria-label="已遮住隐私内容，点击查看"
           style={darkTapeVars}
           className="group relative mx-1 inline-flex h-7 items-center justify-center align-middle transition-transform hover:-rotate-1 active:scale-95"
         >
@@ -120,7 +120,7 @@ export function InlineSpanView({
           />
           <span className="pointer-events-none absolute inset-0 z-10 inline-flex items-center justify-center gap-1 font-mono text-[11px] font-medium tracking-wider text-[#f7f2e8] opacity-90 group-hover:opacity-100">
             <Icon name="eye" size={12} />
-            揭看
+            查看
           </span>
         </button>
       );
@@ -129,7 +129,7 @@ export function InlineSpanView({
     return (
       <span
         role="img"
-        aria-label={`已物理脱敏的隐私胶带（长度 ${charLen} 位）`}
+        aria-label="已遮住的隐私内容"
         style={darkTapeVars}
         className="relative mx-1 inline-flex h-6 items-center justify-center align-middle select-none"
       >
@@ -243,8 +243,10 @@ export function RubberStamp({
   seed: number;
   compact?: boolean;
 }) {
-  const ink = inferInkFromColor(customColor, tone);
-  const w = compact ? 92 : 112;
+  const ink = customColor ? 'red' : inferInkFromColor(customColor, tone);
+  const charCount = Array.from(label).length;
+  const baseW = compact ? 92 : 112;
+  const w = Math.max(baseW, charCount * (compact ? 17 : 20) + 28);
   const h = compact ? (subLabel ? 38 : 32) : subLabel ? 46 : 40;
 
   return (
@@ -258,6 +260,7 @@ export function RubberStamp({
       ghost={!compact}
       dashed={label === '存疑' || label === '待办'}
       seed={`stamp:${seed}:${label}:${subLabel ?? ''}`}
+      style={customColor ? ({ '--ll-red': customColor } as React.CSSProperties) : undefined}
       className="inline-block align-middle"
     />
   );
@@ -355,20 +358,40 @@ export function PolaroidFrame({
   seed,
   editable,
   onUpdateImage,
+  onDeleteImage,
 }: {
   image: ImageBlock;
   seed: number;
   editable: boolean;
   onUpdateImage?: (next: ImageBlock) => void;
+  onDeleteImage?: () => void;
 }) {
   const [maskMode, setMaskMode] = useState(false);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [draftRect, setDraftRect] = useState<{ x: number; y: number; w: number; h: number } | null>(
     null,
   );
+  const [resolvedRemoteSrc, setResolvedRemoteSrc] = useState<string>(() =>
+    resolveRelayAssetUrl(image.remoteUrl),
+  );
   const viewportRef = useRef<HTMLDivElement | null>(null);
 
-  const src = image.localDataUrl || resolveRelayAssetUrl(image.remoteUrl) || '';
+  useEffect(() => {
+    if (image.localDataUrl || !image.remoteUrl) {
+      setResolvedRemoteSrc('');
+      return;
+    }
+    let cancelled = false;
+    setResolvedRemoteSrc(resolveRelayAssetUrl(image.remoteUrl));
+    void fetchRelayImageAsDataUrl(image.remoteUrl).then((u) => {
+      if (!cancelled && u) setResolvedRemoteSrc(u);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [image.localDataUrl, image.remoteUrl]);
+
+  const src = image.localDataUrl || resolvedRemoteSrc || '';
   const masks = image.masks ?? [];
   const tapeSpec = WASHI_TAPE_MAP[image.washiColor ?? 'amber'] ?? WASHI_TAPE_MAP.amber;
 
@@ -416,29 +439,32 @@ export function PolaroidFrame({
   };
 
   return (
-    <div className="my-4 flex flex-col items-center">
-      <Polaroid
+    <div className="my-3.5 flex flex-col items-center">
+      <Paper
+        stock="photo"
+        rules="none"
         tape="top"
         tapeKind={tapeSpec.kind}
-        seed={`polaroid:${seed}`}
-        className="w-full max-w-[19.5rem]"
+        shadow="slip"
+        tilt={-0.35}
+        seed={`photo-card:${seed}`}
+        className="w-full max-w-md px-2.5 pt-3.5 pb-2.5 sm:px-3"
       >
-        <PolaroidImage
+        <div
           ref={viewportRef}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          date="EXIF STRIPPED"
-          className={`aspect-[4/3] ${
+          className={`relative overflow-hidden rounded-xs bg-paper-shade/25 ${
             maskMode ? 'cursor-crosshair touch-none ring-2 ring-red' : ''
           }`}
         >
           {src && (
             <img
               src={src}
-              alt={image.caption || '手账实拍插图'}
+              alt={image.caption || '便签插图'}
               draggable={false}
-              className={`size-full object-cover select-none ${
+              className={`mx-auto block max-h-80 w-full object-contain select-none ${
                 image.filter === 'paper_scan' ? 'contrast-125 grayscale-[0.82]' : ''
               }`}
             />
@@ -468,26 +494,30 @@ export function PolaroidFrame({
               className="pointer-events-none absolute z-10 border border-dashed border-white bg-[#191613]/85"
             />
           )}
-        </PolaroidImage>
+        </div>
 
-        <PolaroidCaption className="min-h-9 text-lg">
-          {editable ? (
+        {editable ? (
+          <div className="mt-2 px-1">
             <input
               type="text"
               value={image.caption ?? ''}
               onChange={(e) => onUpdateImage?.({ ...image, caption: e.target.value })}
-              placeholder="写一句拍立得手写图注…"
-              aria-label="拍立得图注"
-              className="w-full bg-transparent text-center font-script text-xl text-ink placeholder:text-pencil-text focus:outline-none"
+              placeholder="添加图片说明（选填）…"
+              aria-label="图片说明"
+              className="w-full bg-transparent text-center font-hand text-[15px] text-ink placeholder:text-pencil-text focus:outline-none"
             />
-          ) : (
-            image.caption || '落纸实拍插图'
-          )}
-        </PolaroidCaption>
-      </Polaroid>
+          </div>
+        ) : (
+          Boolean(image.caption?.trim()) && (
+            <p className="mt-2 px-1 text-center font-hand text-[15px] text-ink-soft">
+              {image.caption}
+            </p>
+          )
+        )}
+      </Paper>
 
       {editable && (
-        <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+        <div className="mt-2 flex flex-wrap items-center justify-center gap-1.5">
           <Button
             type="button"
             size="xs"
@@ -496,7 +526,7 @@ export function PolaroidFrame({
             onClick={() => setMaskMode((v) => !v)}
           >
             <Icon name="eraser" size={12} />
-            {maskMode ? '手指框选打码中' : '涂抹黑胶带'}
+            {maskMode ? '手指框选遮挡中' : '涂抹遮挡'}
           </Button>
           {masks.length > 0 && (
             <Button
@@ -512,7 +542,7 @@ export function PolaroidFrame({
               }
             >
               <Icon name="undo-2" size={12} />
-              撤销打码
+              撤销遮挡
             </Button>
           )}
           <Button
@@ -528,8 +558,20 @@ export function PolaroidFrame({
             }
           >
             <Icon name="scan-line" size={12} />
-            影印滤镜
+            黑白扫描
           </Button>
+          {onDeleteImage && (
+            <Button
+              type="button"
+              size="xs"
+              variant="destructive"
+              seed={`pol-del:${seed}`}
+              onClick={onDeleteImage}
+            >
+              <Icon name="trash" size={12} />
+              删除图片
+            </Button>
+          )}
         </div>
       )}
     </div>

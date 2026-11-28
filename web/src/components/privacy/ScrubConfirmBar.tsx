@@ -35,13 +35,13 @@ export function ScrubConfirmBar({
         <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
           <Icon name="shield-check" size={18} className="shrink-0 text-green" />
           <span>
-            识别到 {candidates.length} 处敏感信息，轻点条目可切换是否遮蔽
+            发现 {candidates.length} 处隐私信息，点击条目可选择是否遮住
           </span>
         </div>
         <button
           type="button"
           onClick={onCancel}
-          aria-label="关闭脱敏预览"
+          aria-label="关闭隐私检查"
           className="inline-flex size-8 cursor-pointer items-center justify-center text-ink-muted hover:text-ink"
         >
           <Icon name="x" size={15} />
@@ -62,14 +62,14 @@ export function ScrubConfirmBar({
           >
             <span className="bg-white/15 px-1 py-0.5 text-[10px]">{item.label}</span>
             <span>{item.maskedPreview}</span>
-            <span className="opacity-80">{item.enabled ? '×取消脱敏' : '↺恢复'}</span>
+            <span className="opacity-80">{item.enabled ? '×不遮挡' : '↺遮住'}</span>
           </button>
         ))}
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-dashed border-ink/15 pt-2.5">
         <span className="me-auto font-hand text-xs text-ink-soft">
-          已启用 {activeCount} 项隐私遮蔽
+          将自动遮住 {activeCount} 处隐私信息
         </span>
         <Button
           type="button"
@@ -81,7 +81,7 @@ export function ScrubConfirmBar({
           className="min-h-11"
         >
           <Icon name="sparkles" size={15} />
-          {busy ? '整理中…' : '确认并落纸'}
+          {busy ? '正在整理…' : '确认并生成便签'}
         </Button>
       </div>
     </Paper>

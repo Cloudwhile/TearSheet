@@ -108,6 +108,10 @@ public class WidgetSyncWorker extends Worker {
             conn.setReadTimeout(8000);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            String ownerToken = item.optString("ownerToken", "");
+            if (!ownerToken.isEmpty()) {
+                conn.setRequestProperty("X-Owner-Token", ownerToken);
+            }
 
             JSONObject actor = new JSONObject();
             actor.put("nickname", "桌面小组件");

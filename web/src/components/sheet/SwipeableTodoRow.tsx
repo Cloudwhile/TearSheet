@@ -3,10 +3,10 @@ import type { Block } from '@/types/sheet';
 import { spanCharLength } from '@/lib/ink/spanRangeStyler';
 import { HandCheckbox, InlineSpanView, RubberStamp } from '@/components/ink/PaperPrimitives';
 import { DeadlinePopover } from './DeadlinePopover';
+import { CustomStampBar } from './CustomStampBar';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Paper } from '@/components/ui/paper';
-import { STAMP_PRESETS } from '@/lib/collab/persona';
 
 const needsScrollWorkaround =
   typeof CSS !== 'undefined' && typeof CSS.supports === 'function'
@@ -404,57 +404,51 @@ export function SwipeableTodoRow({
               shadow="slip"
               tilt={-0.15}
               seed={`tray:${seed}`}
-              className="ms-9 mb-1.5 flex flex-wrap items-center gap-1.5 px-3 py-2"
+              className="ms-9 mb-1.5 space-y-2 px-3 py-2.5"
             >
-              {editable &&
-                onEditPlainText &&
-                !(block.spans ?? []).some((s) => s.kind === 'redacted' || s.masked) && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    seed={`edit-btn:${seed}`}
-                    onClick={startInlineEdit}
-                  >
-                    <Icon name="pencil" size={12} />
-                    编辑文字
-                  </Button>
-                )}
+              <CustomStampBar
+                seed={seed}
+                onApplyStamp={(label, color) => {
+                  onStamp(label, color);
+                  setTrayOpen(false);
+                }}
+              />
 
-              <div className="flex flex-wrap items-center gap-1">
-                {STAMP_PRESETS.map((preset) => (
-                  <Button
-                    key={preset.label}
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    seed={`st-btn:${seed}:${preset.label}`}
-                    onClick={() => {
-                      onStamp(preset.label, preset.color);
-                      setTrayOpen(false);
-                    }}
-                  >
-                    盖「{preset.label}」
-                  </Button>
-                ))}
-              </div>
+              {editable && (onEditPlainText || onDelete) && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-dashed border-pencil-mark/50 pt-1.5">
+                  {onEditPlainText &&
+                  !(block.spans ?? []).some((s) => s.kind === 'redacted' || s.masked) ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      seed={`edit-btn:${seed}`}
+                      onClick={startInlineEdit}
+                    >
+                      <Icon name="pencil" size={12} />
+                      编辑文字
+                    </Button>
+                  ) : (
+                    <span />
+                  )}
 
-              {editable && onDelete && (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="xs"
-                  seed={`del-btn:${seed}`}
-                  onClick={() => {
-                    setTrayOpen(false);
-                    onDelete();
-                  }}
-                  aria-label={`删除条目：${plainSummary}`}
-                  className="ms-auto"
-                >
-                  <Icon name="trash" size={13} />
-                  撕除此行
-                </Button>
+                  {onDelete && (
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="xs"
+                      seed={`del-btn:${seed}`}
+                      onClick={() => {
+                        setTrayOpen(false);
+                        onDelete();
+                      }}
+                      aria-label={`删除条目：${plainSummary}`}
+                    >
+                      <Icon name="trash" size={13} />
+                      删除此条
+                    </Button>
+                  )}
+                </div>
               )}
             </Paper>
           )}
