@@ -27,6 +27,17 @@ export interface WidgetSyncResult {
   placedCount?: number;
   pinSupported?: boolean;
   pinRequested?: boolean;
+  miuiSilentBlocked?: boolean;
+  isXiaomi?: boolean;
+}
+
+export interface PickedImageResult {
+  picked: boolean;
+  cancelled?: boolean;
+  dataUrl?: string;
+  width?: number;
+  height?: number;
+  error?: string;
 }
 
 export interface SaveGalleryResult {
@@ -68,6 +79,20 @@ export interface TearSheetNativePluginContract {
     forceRequestPin?: boolean;
   }): Promise<WidgetSyncResult>;
   requestPinHomeWidget(): Promise<WidgetSyncResult>;
+  openWidgetPermissionSettings(): Promise<{ opened: boolean }>;
+  pickImageForApp(options: {
+    maxEdge?: number;
+    preserveAlpha?: boolean;
+  }): Promise<PickedImageResult>;
+  decodeImageBase64Natively(options: {
+    base64Data: string;
+    maxEdge?: number;
+    preserveAlpha?: boolean;
+  }): Promise<PickedImageResult>;
+  setSystemBarStyle(options: {
+    statusBarColor: string;
+    lightStatusBars: boolean;
+  }): Promise<{ applied: boolean }>;
   consumeWidgetLocalDeltas(): Promise<{ deltas: WidgetDeltaOp[] }>;
   shareExportedImage(options: {
     imageDataUrl: string;
@@ -176,6 +201,8 @@ export async function pushSheetToAndroidWidget(
       placedCount: res?.placedCount ?? 0,
       pinSupported: res?.pinSupported,
       pinRequested: Boolean(res?.pinRequested),
+      miuiSilentBlocked: Boolean(res?.miuiSilentBlocked),
+      isXiaomi: Boolean(res?.isXiaomi),
     };
   } catch {
     return { synced: false };
@@ -191,9 +218,65 @@ export async function requestPinAndroidHomeWidget(): Promise<WidgetSyncResult> {
       placedCount: res?.placedCount ?? 0,
       pinSupported: res?.pinSupported,
       pinRequested: Boolean(res?.pinRequested),
+      miuiSilentBlocked: Boolean(res?.miuiSilentBlocked),
+      isXiaomi: Boolean(res?.isXiaomi),
     };
   } catch {
     return { synced: false, pinSupported: false, pinRequested: false };
+  }
+}
+
+export async function openAndroidWidgetPermissionSettings(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await TearSheetNative.openWidgetPermissionSettings();
+    return Boolean(res?.opened);
+  } catch {
+    return false;
+  }
+}
+
+export async function pickNativeImageForApp(options?: {
+  maxEdge?: number;
+  preserveAlpha?: boolean;
+}): Promise<PickedImageResult | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await TearSheetNative.pickImageForApp({
+      maxEdge: options?.maxEdge ?? 1280,
+      preserveAlpha: options?.preserveAlpha ?? true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function decodeImageBase64OnAndroid(
+  base64Data: string,
+  maxEdge = 1280,
+  preserveAlpha = true,
+): Promise<PickedImageResult | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    return await TearSheetNative.decodeImageBase64Natively({
+      base64Data,
+      maxEdge,
+      preserveAlpha,
+    });
+  } catch {
+    return null;
+  }
+}
+
+export async function setAndroidSystemBarStyle(
+  statusBarColor: string,
+  lightStatusBars: boolean,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await TearSheetNative.setSystemBarStyle({ statusBarColor, lightStatusBars });
+  } catch {
+    // ignore
   }
 }
 

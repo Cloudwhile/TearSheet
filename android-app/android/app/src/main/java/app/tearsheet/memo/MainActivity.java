@@ -13,6 +13,7 @@ import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 
@@ -25,11 +26,26 @@ import app.tearsheet.memo.update.ApkUpdateManager;
 public class MainActivity extends BridgeActivity {
 
     private volatile boolean suppressFloatingTextMenu = false;
+    private static volatile long lastWindowFocusLostAt = 0L;
+    private OnBackPressedCallback hardwareBackCallback;
+
+    public static long getLastWindowFocusLostAt() {
+        return lastWindowFocusLostAt;
+    }
 
     public final class SelectionMenuBridge {
         @JavascriptInterface
         public void setSuppressFloatingMenu(boolean suppress) {
             suppressFloatingTextMenu = suppress;
+        }
+
+        @JavascriptInterface
+        public void setCanInterceptBack(boolean canIntercept) {
+            runOnUiThread(() -> {
+                if (hardwareBackCallback != null && canIntercept) {
+                    hardwareBackCallback.setEnabled(true);
+                }
+            });
         }
     }
 
@@ -37,6 +53,33 @@ public class MainActivity extends BridgeActivity {
     protected void onCreate(Bundle savedInstanceState) {
         registerPlugin(TearSheetNativePlugin.class);
         super.onCreate(savedInstanceState);
+
+        hardwareBackCallback = new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                WebView webView = getBridge() != null ? getBridge().getWebView() : null;
+                if (webView == null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    return;
+                }
+                webView.evaluateJavascript(
+                    "(function(){ try { return typeof window.__tsHandleHardwareBack === 'function' ? Boolean(window.__tsHandleHardwareBack()) : false; } catch (e) { return false; } })()",
+                    result -> {
+                        if ("true".equals(result)) {
+                            return;
+                        }
+                        if (webView.canGoBack()) {
+                            webView.goBack();
+                            return;
+                        }
+                        setEnabled(false);
+                        getOnBackPressedDispatcher().onBackPressed();
+                    }
+                );
+            }
+        };
+        getOnBackPressedDispatcher().addCallback(this, hardwareBackCallback);
 
         // Harmonize Android system bars with sage linen desk (#A8C8BB)
         Window window = getWindow();
@@ -69,7 +112,24 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        if (hardwareBackCallback != null) {
+            hardwareBackCallback.setEnabled(true);
+        }
         ApkUpdateManager.onHostResume(this);
+    }
+
+    @Override
+    public void onPause() {
+        lastWindowFocusLostAt = System.currentTimeMillis();
+        super.onPause();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus) {
+            lastWindowFocusLostAt = System.currentTimeMillis();
+        }
     }
 
     @Override
