@@ -45,11 +45,11 @@ public final class WidgetSheetStore {
         if (serverBaseUrl != null && !serverBaseUrl.trim().isEmpty()) {
             ed.putString(KEY_SERVER_URL, serverBaseUrl.trim());
         }
-        ed.apply();
+        ed.commit();
     }
 
     public static synchronized void clearPinnedSheet(Context ctx) {
-        prefs(ctx).edit().remove(KEY_SHEET_JSON).apply();
+        prefs(ctx).edit().remove(KEY_SHEET_JSON).commit();
     }
 
     public static synchronized String getServerBaseUrl(Context ctx) {

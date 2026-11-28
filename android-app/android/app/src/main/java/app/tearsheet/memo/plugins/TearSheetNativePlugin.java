@@ -27,7 +27,11 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+
+import androidx.core.content.FileProvider;
 
 import app.tearsheet.memo.widget.TearSheetWidgetProvider;
 import app.tearsheet.memo.widget.WidgetSheetStore;
@@ -250,5 +254,54 @@ public class TearSheetNativePlugin extends Plugin {
         JSObject res = new JSObject();
         res.put("deltas", arr);
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void shareExportedImage(PluginCall call) {
+        String dataUrl = call.getString("imageDataUrl", "");
+        String fileName = call.getString("fileName", "tearsheet.png");
+        String title = call.getString("title", "分享落纸长图");
+        if (dataUrl == null || dataUrl.isEmpty()) {
+            call.reject("imageDataUrl is required");
+            return;
+        }
+
+        int comma = dataUrl.indexOf(',');
+        String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
+        String safeName = fileName.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
+        if (!safeName.toLowerCase().endsWith(".png")) {
+            safeName = safeName + ".png";
+        }
+
+        try {
+            byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+            Context ctx = getContext();
+            File outFile = new File(ctx.getCacheDir(), safeName);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                fos.write(raw);
+                fos.flush();
+            }
+
+            Uri contentUri = FileProvider.getUriForFile(
+                ctx,
+                ctx.getPackageName() + ".fileprovider",
+                outFile
+            );
+
+            Intent sendIntent = new Intent(Intent.ACTION_SEND);
+            sendIntent.setType("image/png");
+            sendIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+            sendIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+            Intent chooser = Intent.createChooser(sendIntent, title);
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(chooser);
+
+            JSObject out = new JSObject();
+            out.put("shared", true);
+            call.resolve(out);
+        } catch (Exception e) {
+            call.reject("shareExportedImage failed: " + e.getMessage());
+        }
     }
 }

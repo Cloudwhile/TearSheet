@@ -4,7 +4,17 @@
     android:layout_height="match_parent"
     android:background="@drawable/bg_widget_sheet"
     android:orientation="vertical"
-    android:padding="12dp">
+    android:paddingLeft="11dp"
+    android:paddingTop="4dp"
+    android:paddingRight="11dp"
+    android:paddingBottom="6dp">
+
+    <TextView
+        android:layout_width="44dp"
+        android:layout_height="5dp"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginBottom="4dp"
+        android:background="#2B2724" />
 
     <LinearLayout
         android:id="@+id/widget_header_bar"
@@ -12,7 +22,7 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingBottom="6dp">
+        android:paddingBottom="4dp">
 
         <LinearLayout
             android:layout_width="0dp"

@@ -21,6 +21,7 @@ import { Mascot } from '@/components/ui/mascot';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Icon } from '@/components/ui/icon';
+import { postRelayShareOp } from '@/lib/relay/relayClient';
 import { SwipeableTodoRow } from './SwipeableTodoRow';
 import {
   SelectionStyleTooltip,
@@ -56,7 +57,7 @@ export const STOCK_LABELS: Array<{ id: PaperStock; label: string; isSecret?: boo
   { id: 'receipt', label: '锯齿小票' },
   { id: 'grid', label: '抹茶方格' },
   { id: 'dot', label: '点阵卡片' },
-  { id: 'confidential_kraft', label: '机密牛皮纸', isSecret: true },
+  { id: 'confidential_kraft', label: '机密牛皮', isSecret: true },
 ];
 
 function computeCharOffsetInBlock(
@@ -350,6 +351,14 @@ export function SheetCanvas({
           : b,
       ),
     }));
+    if (sheet.shareMeta?.shortId && sheet.stock !== 'confidential_kraft') {
+      void postRelayShareOp(sheet.shareMeta.shortId, {
+        type: 'toggle_todo',
+        blockId: block.id,
+        checked: nextChecked,
+        actor: { nickname: '机主', inkColor: '#3b7a4b' },
+      }).catch(() => {});
+    }
   };
 
   const handleStampBlock = (blockId: string, label: string, color = '#c2412d') => {
@@ -357,6 +366,14 @@ export function SheetCanvas({
       onCollaboratorStamp?.(blockId, label, color);
       return;
     }
+    const newStamp = {
+      id: `stm_${Date.now().toString(36)}`,
+      label,
+      by: '机主',
+      inkColor: color,
+      seedOffset: (Date.now() % 89) + 1,
+      at: Date.now(),
+    };
     onUpdateSheet?.((prev) => ({
       ...prev,
       updatedAt: Date.now(),
@@ -364,21 +381,19 @@ export function SheetCanvas({
         b.id === blockId
           ? {
               ...b,
-              stamps: [
-                ...(b.stamps ?? []),
-                {
-                  id: `stm_${Date.now().toString(36)}`,
-                  label,
-                  by: '机主',
-                  inkColor: color,
-                  seedOffset: (Date.now() % 89) + 1,
-                  at: Date.now(),
-                },
-              ],
+              stamps: [...(b.stamps ?? []), newStamp],
             }
           : b,
       ),
     }));
+    if (sheet.shareMeta?.shortId && sheet.stock !== 'confidential_kraft') {
+      void postRelayShareOp(sheet.shareMeta.shortId, {
+        type: 'add_stamp',
+        blockId,
+        stamp: newStamp,
+        actor: { nickname: '机主', inkColor: color },
+      }).catch(() => {});
+    }
   };
 
   const submitAddEntry = (e: React.FormEvent) => {
@@ -392,6 +407,7 @@ export function SheetCanvas({
       return;
     }
 
+    const newBlockId = `${isMemoMode ? 'n' : 'b'}_${Date.now().toString(36)}`;
     onUpdateSheet?.((prev) => ({
       ...prev,
       updatedAt: Date.now(),
@@ -399,12 +415,12 @@ export function SheetCanvas({
         ...prev.blocks,
         isMemoMode
           ? {
-              id: `n_${Date.now().toString(36)}`,
+              id: newBlockId,
               type: 'note',
               spans: [{ kind: 'text', text: txt }],
             }
           : {
-              id: `b_${Date.now().toString(36)}`,
+              id: newBlockId,
               type: 'todo',
               checked: false,
               spans: [{ kind: 'text', text: txt }],
@@ -412,6 +428,19 @@ export function SheetCanvas({
             },
       ],
     }));
+    if (
+      !isMemoMode &&
+      sheet.shareMeta?.shortId &&
+      sheet.shareMeta.allowGuestAppend &&
+      sheet.stock !== 'confidential_kraft'
+    ) {
+      void postRelayShareOp(sheet.shareMeta.shortId, {
+        type: 'append_todo',
+        blockId: newBlockId,
+        todoText: txt,
+        actor: { nickname: '机主', inkColor: '#3b7a4b' },
+      }).catch(() => {});
+    }
   };
 
   const appendCalloutBlock = () => {
@@ -1147,7 +1176,7 @@ export function SheetCanvas({
                         updatedAt: Date.now(),
                       }))
                     }
-                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xs px-2.5 font-hand text-sm transition-colors ${
+                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1 rounded-xs px-2 font-hand text-[13px] transition-colors sm:px-2.5 sm:text-sm ${
                       active
                         ? 'bg-hi/75 font-bold text-ink'
                         : 'text-ink-soft hover:bg-paper-shade/70 hover:text-ink'

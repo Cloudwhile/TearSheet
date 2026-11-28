@@ -37,6 +37,11 @@ export interface TearSheetNativePluginContract {
     requestPin?: boolean;
   }): Promise<WidgetSyncResult>;
   consumeWidgetLocalDeltas(): Promise<{ deltas: WidgetDeltaOp[] }>;
+  shareExportedImage(options: {
+    imageDataUrl: string;
+    fileName?: string;
+    title?: string;
+  }): Promise<{ shared: boolean }>;
   addListener(
     eventName: 'shareIntentReceived',
     listenerFunc: (payload: IncomingSharePayload) => void,
@@ -113,5 +118,23 @@ export async function pullAndroidWidgetDeltas(): Promise<WidgetDeltaOp[]> {
     return res?.deltas ?? [];
   } catch {
     return [];
+  }
+}
+
+export async function shareImageNatively(
+  imageDataUrl: string,
+  fileName: string,
+  title = '分享落纸长图',
+): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await TearSheetNative.shareExportedImage({
+      imageDataUrl,
+      fileName,
+      title,
+    });
+    return Boolean(res?.shared);
+  } catch {
+    return false;
   }
 }

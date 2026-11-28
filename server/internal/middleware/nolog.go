@@ -59,8 +59,8 @@ func SecurityAndPrivacyHeaders(allowedOrigin string) func(http.Handler) http.Han
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
 			}
-			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Owner-Token")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Owner-Token, X-Upload-Token")
 
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -84,6 +84,20 @@ func SecurityAndPrivacyHeaders(allowedOrigin string) func(http.Handler) http.Han
 }
 
 func redactCapabilityPath(p string) string {
+	if strings.HasPrefix(p, "/api/v1/relay/sessions/") {
+		parts := strings.Split(strings.TrimPrefix(p, "/api/v1/relay/sessions/"), "/")
+		if len(parts) > 0 && parts[0] != "" {
+			parts[0] = "[SHORT_ID]"
+			return "/api/v1/relay/sessions/" + strings.Join(parts, "/")
+		}
+	}
+	if strings.HasPrefix(p, "/api/v1/relay/") {
+		parts := strings.Split(strings.TrimPrefix(p, "/api/v1/relay/"), "/")
+		if len(parts) > 0 && parts[0] != "" && parts[0] != "sessions" {
+			parts[0] = "[SHORT_ID]"
+			return "/api/v1/relay/" + strings.Join(parts, "/")
+		}
+	}
 	if strings.HasPrefix(p, "/api/v1/shares/") {
 		parts := strings.Split(strings.TrimPrefix(p, "/api/v1/shares/"), "/")
 		if len(parts) > 0 && parts[0] != "" {

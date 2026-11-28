@@ -65,11 +65,15 @@ public class TearSheetWidgetProvider extends AppWidgetProvider {
     }
 
     private static void updateSingleWidget(Context context, AppWidgetManager mgr, int appWidgetId) {
+        String title = WidgetSheetStore.getSheetTitle(context);
+        String stamp = WidgetSheetStore.getStampBadge(context);
+        String progress = WidgetSheetStore.getProgressSummary(context);
+
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_tearsheet);
 
-        views.setTextViewText(R.id.widget_title, WidgetSheetStore.getSheetTitle(context));
-        views.setTextViewText(R.id.widget_stamp, WidgetSheetStore.getStampBadge(context));
-        views.setTextViewText(R.id.widget_subtitle, WidgetSheetStore.getProgressSummary(context));
+        views.setTextViewText(R.id.widget_title, title);
+        views.setTextViewText(R.id.widget_stamp, stamp);
+        views.setTextViewText(R.id.widget_subtitle, progress);
 
         // Tap header opens MainActivity
         Intent launchIntent = new Intent(context, MainActivity.class);
@@ -85,7 +89,7 @@ public class TearSheetWidgetProvider extends AppWidgetProvider {
         views.setRemoteAdapter(R.id.widget_todo_list, svcIntent);
         views.setEmptyView(R.id.widget_todo_list, R.id.widget_empty_text);
 
-        // Explicit mutable PendingIntent template required on Android 12-15 for ListView fillInIntent
+        // Explicit mutable PendingIntent template required on Android 12-16 for ListView fillInIntent
         Intent toggleTemplate = new Intent(context, TearSheetWidgetProvider.class);
         toggleTemplate.setAction(ACTION_TOGGLE_TODO);
         toggleTemplate.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId);
@@ -100,5 +104,13 @@ public class TearSheetWidgetProvider extends AppWidgetProvider {
         views.setPendingIntentTemplate(R.id.widget_todo_list, togglePending);
 
         mgr.updateAppWidget(appWidgetId, views);
+
+        // Also issue a lightweight header partial update so Android 15+ LauncherAppWidgetHostView
+        // refreshes title/stamp/progress immediately even while a collection adapter is active.
+        RemoteViews headerPatch = new RemoteViews(context.getPackageName(), R.layout.widget_tearsheet);
+        headerPatch.setTextViewText(R.id.widget_title, title);
+        headerPatch.setTextViewText(R.id.widget_stamp, stamp);
+        headerPatch.setTextViewText(R.id.widget_subtitle, progress);
+        mgr.partiallyUpdateAppWidget(appWidgetId, headerPatch);
     }
 }

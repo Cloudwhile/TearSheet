@@ -1,4 +1,4 @@
-import type { ShareMeta, TearSheet } from '@/types/sheet';
+import type { ShareMeta, ShareOp, TearSheet } from '@/types/sheet';
 import { assertSheetAllowsNetwork } from '@/lib/privacy/networkGuard';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
 import { burnMasksIntoWebP } from '@/lib/privacy/imageSanitizer';
@@ -156,6 +156,21 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     allowGuestAppend: commitData.allowGuestAppend ?? allowGuestAppend,
     rev: commitData.rev ?? 1,
   };
+}
+
+export async function postRelayShareOp(
+  shortId: string,
+  partial: Omit<ShareOp, 'opId'>,
+): Promise<void> {
+  const op: ShareOp = {
+    ...partial,
+    opId: `own_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+  };
+  await fetch(`${getApiBaseUrl()}/api/v1/relay/${encodeURIComponent(shortId)}/ops`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(op),
+  });
 }
 
 export async function destroyRelaySheet(shortId: string, ownerToken: string): Promise<void> {

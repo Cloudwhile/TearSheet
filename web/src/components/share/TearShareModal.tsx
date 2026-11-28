@@ -18,6 +18,7 @@ import {
   getPublicServerOrigin,
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
+import { shareImageNatively } from '@/lib/native/nativeBridge';
 import {
   destroyRelaySheet,
   formatRemainingRelayDuration,
@@ -524,13 +525,34 @@ export function TearShareModal({
           </div>
 
           {exportedUrl && (
-            <div className="mt-3 bg-desk/35 p-2.5 text-center">
+            <div className="mt-3 space-y-2 bg-desk/35 p-2.5 text-center">
               <img
                 src={exportedUrl}
                 alt="导出的落纸手账长图预览"
                 className="mx-auto max-h-52 object-contain shadow-paper"
               />
-              <p className="mt-1 text-xs text-ink-muted">已触发下载（手机端亦可长按上方预览图保存）</p>
+              {isNativeApp ? (
+                <div className="flex justify-center pt-1">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    seed="native-share-png-btn"
+                    onClick={() =>
+                      void shareImageNatively(
+                        exportedUrl,
+                        `落纸_${sheet.title.slice(0, 16)}_${sheet.seed}.png`,
+                        `分享落纸 · ${sheet.title.slice(0, 16)}`,
+                      )
+                    }
+                  >
+                    <Icon name="arrow-up-right" size={14} />
+                    调用系统分享长图
+                  </Button>
+                </div>
+              ) : (
+                <p className="mt-1 text-xs text-ink-muted">已触发下载，也可右键或长按预览图保存</p>
+              )}
             </div>
           )}
         </Paper>
