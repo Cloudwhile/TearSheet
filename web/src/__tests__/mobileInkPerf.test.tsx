@@ -314,7 +314,8 @@ describe('Android & Mobile Ink Pipeline Performance & Production Release Standar
       </InkProvider>,
     );
     expect(sheetWithBgHtml).toContain('纸面背景');
-    expect(sheetWithBgHtml).toContain('#eef5ec');
+    expect(sheetWithBgHtml).toContain('--ts-sheet-custom-bg:#eef5ec');
+    expect(sheetWithBgHtml).not.toContain('--ll-slip:#eef5ec');
     expect(sheetWithBgHtml).toContain('data-sheet-custom-bg-img="true"');
 
     const webPortalHtml = renderToStaticMarkup(
