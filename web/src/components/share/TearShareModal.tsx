@@ -24,9 +24,11 @@ import {
   triggerBrowserBlobDownload,
 } from '@/lib/native/nativeBridge';
 import {
+  computeShareContentFingerprint,
   destroyRelaySheet,
   formatRemainingRelayDuration,
   publishSheetToRelay,
+  updateRelaySheet,
 } from '@/lib/relay/relayClient';
 
 type RelayDeadlineChoice = '15m' | '1h' | '24h' | '7d' | 'sheet_due' | 'custom';
@@ -46,6 +48,7 @@ interface TearShareModalProps {
   onShareUpdated: (meta: TearSheet['shareMeta']) => void;
   onRequestAddPhoto?: () => void;
   onOpenCollabShortId?: (shortId: string) => void;
+  onStartNewDraft?: () => void;
 }
 
 export function TearShareModal({
@@ -55,6 +58,7 @@ export function TearShareModal({
   onShareUpdated,
   onRequestAddPhoto,
   onOpenCollabShortId,
+  onStartNewDraft,
 }: TearShareModalProps) {
   const formHeadingId = useId();
   const customDeadlineId = useId();
@@ -78,6 +82,7 @@ export function TearShareModal({
   const [busyExport, setBusyExport] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [forceNewShareForm, setForceNewShareForm] = useState(false);
   const [exportedUrl, setExportedUrl] = useState<string | null>(null);
   const [exportedBlob, setExportedBlob] = useState<Blob | null>(null);
   const [savedGalleryHint, setSavedGalleryHint] = useState<string | null>(null);
@@ -92,14 +97,30 @@ export function TearShareModal({
   const previewCardRef = useRef<HTMLDivElement | null>(null);
   const confidential = isConfidentialSheet(sheet);
   const activeShare = sheet.shareMeta;
+  const currentFingerprint = useMemo(() => computeShareContentFingerprint(sheet), [sheet]);
+  const isModifiedSincePublish = Boolean(
+    activeShare &&
+      (!activeShare.publishedFingerprint ||
+        activeShare.publishedFingerprint !== currentFingerprint),
+  );
 
   useEffect(() => {
     if (open) {
       setServerOriginDraft(getPublicServerOrigin());
     } else {
       setSavedGalleryHint(null);
+      setForceNewShareForm(false);
+      setConfirmRevoke(false);
     }
   }, [open]);
+
+  // Clear stale exported long PNG & transient states whenever sheet content or active link changes
+  useEffect(() => {
+    setExportedUrl(null);
+    setExportedBlob(null);
+    setSavedGalleryHint(null);
+    setConfirmRevoke(false);
+  }, [sheet.id, currentFingerprint, activeShare?.shortId]);
 
   useEffect(() => {
     if (!errorMsg) return;
@@ -181,9 +202,39 @@ export function TearShareModal({
         onProgress: (stage) => setUploadStage(stage),
       });
       setSharePasswordDraft('');
+      setForceNewShareForm(false);
       onShareUpdated(meta);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '生成分享链接失败，请检查服务器设置');
+    } finally {
+      setBusyShare(false);
+      setUploadStage(null);
+    }
+  };
+
+  const handleSyncExistingShare = async () => {
+    if (!activeShare?.shortId || !activeShare.ownerToken) return;
+    setErrorMsg(null);
+    setUploadStage(null);
+    try {
+      setBusyShare(true);
+      if (isNativeApp) {
+        const normalized = saveConfiguredServerOrigin(serverOriginDraft);
+        if (normalized) setServerOriginDraft(normalized);
+      }
+      const updatedMeta = await updateRelaySheet({
+        sheet,
+        existingMeta: activeShare,
+        onProgress: (stage) => setUploadStage(stage),
+      });
+      setForceNewShareForm(false);
+      onShareUpdated(updatedMeta);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : '同步更新原二维码失败，可直接点击下方生成全新分享链接',
+      );
     } finally {
       setBusyShare(false);
       setUploadStage(null);
@@ -229,8 +280,10 @@ export function TearShareModal({
     setBusyExport(true);
     try {
       const qrCanvas = qrWrapRef.current?.querySelector('canvas') ?? null;
+      const validCurrentShare =
+        activeShare && !isModifiedSincePublish && !forceNewShareForm ? qrCanvas : null;
       const { dataUrl, blob } = await renderSheetToHighResPng(stripSheetForShare(sheet), {
-        qrCanvas: activeShare ? qrCanvas : null,
+        qrCanvas: validCurrentShare,
         dpr: 3,
       });
       setExportedUrl(dataUrl);
@@ -328,7 +381,7 @@ export function TearShareModal({
                 机密牛皮纸仅保存在本机，不支持生成在线链接；如需保存可使用下方导出长图。
               </span>
             </Paper>
-          ) : activeShare ? (
+          ) : activeShare && !isModifiedSincePublish && !forceNewShareForm ? (
             <div className="mt-3 flex flex-col items-center gap-4 sm:flex-row">
               <Paper
                 ref={qrWrapRef}
@@ -398,6 +451,23 @@ export function TearShareModal({
                       <span>浏览器打开</span>
                       <Icon name="arrow-up-right" size={13} />
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => setForceNewShareForm(true)}
+                      className="inline-flex cursor-pointer items-center gap-1 font-bold text-ink underline"
+                    >
+                      <span>重新生成新二维码</span>
+                    </button>
+                    {onStartNewDraft && (
+                      <button
+                        type="button"
+                        onClick={onStartNewDraft}
+                        className="inline-flex cursor-pointer items-center gap-1 font-bold text-green underline"
+                      >
+                        <Icon name="plus" size={12} />
+                        <span>写新便签</span>
+                      </button>
+                    )}
                   </div>
 
                   {!confirmRevoke ? (
@@ -439,6 +509,47 @@ export function TearShareModal({
               aria-labelledby={formHeadingId}
               className="mt-3 space-y-3"
             >
+              {activeShare && (
+                <Paper
+                  stock="sticky-yellow"
+                  rules="none"
+                  shadow="slip"
+                  tilt={false}
+                  seed="modified-share-banner"
+                  className="space-y-2 px-3 py-2.5 text-xs text-ink"
+                >
+                  <p className="font-bold">
+                    {isModifiedSincePublish
+                      ? '检测到便签内容已修改：点击下方主按钮可为当前新内容生成全新分享二维码。'
+                      : '正在基于当前内容生成全新的独立分享二维码（原链接不受影响）。'}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isModifiedSincePublish && activeShare.ownerToken && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={busyShare}
+                        seed="sync-existing-qr-btn"
+                        onClick={() => void handleSyncExistingShare()}
+                      >
+                        <Icon name="rotate-ccw-clock" size={12} />
+                        同步更新到原二维码
+                      </Button>
+                    )}
+                    {!isModifiedSincePublish && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        onClick={() => setForceNewShareForm(false)}
+                      >
+                        返回查看当前二维码
+                      </Button>
+                    )}
+                  </div>
+                </Paper>
+              )}
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xs bg-slip/80 px-3 py-2 text-xs text-ink-soft">
                 <span>
                   将分享：<strong className="text-ink">{textBlockCount}</strong> 条内容 ·{' '}

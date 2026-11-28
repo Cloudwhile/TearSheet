@@ -151,6 +151,7 @@ export interface ShareMeta {
   expiresAt: number;
   allowGuestAppend: boolean;
   rev: number;
+  publishedFingerprint?: string;
 }
 
 export interface TearSheet {

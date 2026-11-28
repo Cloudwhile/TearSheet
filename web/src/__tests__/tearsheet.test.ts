@@ -24,7 +24,11 @@ import { computeBinderSheetScatter } from '@/components/sheet/BinderSheetItem';
 import { renderMarkdownToSanitizedHtml } from '@/components/common/PaperMarkdown';
 import { compareSemver, OPEN_SOURCE_COMPONENTS } from '@/lib/about/aboutCatalog';
 import { adaptReleaseMarkdownForClient } from '@/lib/about/appUpdater';
-import { formatRemainingRelayDuration, resolveRelayAssetUrl } from '@/lib/relay/relayClient';
+import {
+  computeShareContentFingerprint,
+  formatRemainingRelayDuration,
+  resolveRelayAssetUrl,
+} from '@/lib/relay/relayClient';
 import { loadAIConfig, structureScrubbedInput } from '@/lib/ai/aiClient';
 import { normalizeServerOrigin, parseRelayShareLink } from '@/lib/native/backendOrigin';
 import {
@@ -362,6 +366,52 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     });
     const afterRemove = removeSavedCustomStamp(imgStamp[0]);
     expect(afterRemove.some((s) => s.label === '猫爪章')).toBe(false);
+
+    // Verify computeShareContentFingerprint detects rewritten content while ignoring check/stamp mutations
+    const baseSheet: TearSheet = {
+      id: 'fp_sheet_1',
+      seed: 1001,
+      title: '第一版内容',
+      stock: 'lined',
+      headerStamp: null,
+      blocks: [
+        {
+          id: 'b_1',
+          type: 'todo',
+          checked: false,
+          spans: [{ kind: 'text', text: '买牛奶' }],
+        },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const fp1 = computeShareContentFingerprint(baseSheet);
+    const checkedSameContent = computeShareContentFingerprint({
+      ...baseSheet,
+      updatedAt: 999,
+      blocks: [
+        {
+          ...baseSheet.blocks[0],
+          checked: true,
+          stamps: [{ id: 's1', label: '已买好', by: '青雀', inkColor: '#3b7a4b', seedOffset: 3, at: 5 }],
+        },
+      ],
+    });
+    expect(checkedSameContent).toBe(fp1);
+
+    const rewrittenFp = computeShareContentFingerprint({
+      ...baseSheet,
+      title: '重写后的第二版内容',
+      blocks: [
+        {
+          id: 'b_2',
+          type: 'todo',
+          checked: false,
+          spans: [{ kind: 'text', text: '全新的采购事项' }],
+        },
+      ],
+    });
+    expect(rewrittenFp).not.toBe(fp1);
 
     const hybridRes = await structureScrubbedInput({
       scrubbedText: '周五火锅采购\n1. 肥牛卷2盒\n2. 冰镇酸梅汤',

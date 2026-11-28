@@ -23,6 +23,7 @@ function parseCollabShortId(pathname: string): string | null {
 export function App() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const [inAppShortId, setInAppShortId] = useState<string | null>(null);
+  const [webPublishResetKey, setWebPublishResetKey] = useState(0);
   const [mobilePerf, setMobilePerf] = useState<boolean>(detectMobilePerfMode);
 
   useEffect(() => {
@@ -69,6 +70,7 @@ export function App() {
             !isNativeApp
               ? () => {
                   setInAppShortId(null);
+                  setWebPublishResetKey((k) => k + 1);
                   navigateWebPath('/');
                 }
               : undefined
@@ -78,6 +80,7 @@ export function App() {
         <StudioPage onOpenCollabShortId={(sid) => setInAppShortId(sid)} />
       ) : (
         <WebSharePortalPage
+          resetDraftKey={webPublishResetKey}
           onOpenCollabShortId={(sid) => navigateWebPath(`/s/${encodeURIComponent(sid)}`)}
         />
       )}

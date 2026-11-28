@@ -31,6 +31,8 @@ func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, 
 	if cfg.MaxConns < 16 {
 		cfg.MaxConns = 16
 	}
+	cfg.ConnConfig.ConnectTimeout = 8 * time.Second
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
@@ -322,6 +324,107 @@ func (s *PostgresStore) ShareAssetAccessKey(ctx context.Context, shortID string)
 		return "", false, nil
 	}
 	return deriveAssetAccessKey(shortID, pwdHash), true, nil
+}
+
+func (s *PostgresStore) VerifyShareOwner(ctx context.Context, shortID string, ownerToken string) error {
+	if ownerToken == "" {
+		return ErrForbiddenOwner
+	}
+	var (
+		storedHash []byte
+		expiresAt  time.Time
+		revokedAt  *time.Time
+	)
+	err := s.pool.QueryRow(ctx, `
+		SELECT owner_token_hash, expires_at, revoked_at
+		FROM shared_sheets
+		WHERE short_id = $1
+	`, shortID).Scan(&storedHash, &expiresAt, &revokedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrShareNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if revokedAt != nil || !expiresAt.After(time.Now()) {
+		return ErrShareNotFound
+	}
+	if subtle.ConstantTimeCompare(storedHash, hashToken(ownerToken)) != 1 {
+		return ErrForbiddenOwner
+	}
+	return nil
+}
+
+func (s *PostgresStore) UpdateShareSheet(ctx context.Context, shortID string, ownerToken string, sheet model.TearSheet) (ShareRecord, error) {
+	if ownerToken == "" {
+		return ShareRecord{}, ErrForbiddenOwner
+	}
+	if err := model.ValidateAndSanitizeSharedSheet(&sheet); err != nil {
+		return ShareRecord{}, err
+	}
+	updatedBytes, err := json.Marshal(sheet)
+	if err != nil {
+		return ShareRecord{}, err
+	}
+
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var (
+		ownerHash []byte
+		pwdHash   []byte
+		rec       ShareRecord
+		revokedAt *time.Time
+	)
+	err = tx.QueryRow(ctx, `
+		SELECT owner_token_hash, password_hash, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
+		FROM shared_sheets
+		WHERE short_id = $1
+		FOR UPDATE
+	`, shortID).Scan(
+		&ownerHash,
+		&pwdHash,
+		&rec.AllowGuestAppend,
+		&rec.Rev,
+		&rec.ExpiresAt,
+		&revokedAt,
+		&rec.CreatedAt,
+		&rec.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ShareRecord{}, ErrShareNotFound
+	}
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	if revokedAt != nil || !rec.ExpiresAt.After(time.Now()) {
+		return ShareRecord{}, ErrShareNotFound
+	}
+	if subtle.ConstantTimeCompare(ownerHash, hashToken(ownerToken)) != 1 {
+		return ShareRecord{}, ErrForbiddenOwner
+	}
+
+	err = tx.QueryRow(ctx, `
+		UPDATE shared_sheets
+		SET sheet_json = $2::jsonb, rev = rev + 1, updated_at = NOW()
+		WHERE short_id = $1
+		RETURNING rev, updated_at
+	`, shortID, string(updatedBytes)).Scan(&rec.Rev, &rec.UpdatedAt)
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return ShareRecord{}, err
+	}
+
+	rec.ShortID = shortID
+	rec.HasPassword = len(pwdHash) > 0
+	_ = json.Unmarshal(updatedBytes, &rec.Sheet)
+	decorateSheetAssetURLs(&rec.Sheet, shortID, pwdHash)
+	return rec, nil
 }
 
 func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op model.ShareOp) (ApplyOpResult, error) {

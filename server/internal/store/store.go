@@ -100,6 +100,8 @@ type Store interface {
 	CreateShare(ctx context.Context, in CreateShareInput) (ShareRecord, error)
 	GetShare(ctx context.Context, shortID string) (ShareRecord, error)
 	VerifyShareAccess(ctx context.Context, shortID string, password string, ownerToken string) error
+	VerifyShareOwner(ctx context.Context, shortID string, ownerToken string) error
+	UpdateShareSheet(ctx context.Context, shortID string, ownerToken string, sheet model.TearSheet) (ShareRecord, error)
 	ShareAssetAccessKey(ctx context.Context, shortID string) (string, bool, error)
 	ApplyShareOp(ctx context.Context, shortID string, op model.ShareOp) (ApplyOpResult, error)
 	RevokeShare(ctx context.Context, shortID string, ownerToken string) error

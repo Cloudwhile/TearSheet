@@ -407,6 +407,115 @@ func NewRouter(deps ServerDeps) http.Handler {
 	r.Get("/api/v1/shares/{shortId}", getShareHandler)
 	r.Get("/api/v1/relay/{shortId}", getShareHandler)
 
+	// Owner asset upload & full-sheet sync for updating an active shared sheet in-place
+	ownerUploadAssetHandler := func(w http.ResponseWriter, r *http.Request) {
+		shortID := chi.URLParam(r, "shortId")
+		if !safeIDRegex.MatchString(shortID) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
+			return
+		}
+		ownerToken := strings.TrimSpace(r.Header.Get("X-Owner-Token"))
+		if err := deps.Store.VerifyShareOwner(r.Context(), shortID, ownerToken); err != nil {
+			status := http.StatusNotFound
+			if errors.Is(err, store.ErrForbiddenOwner) {
+				status = http.StatusForbidden
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		rawBytes, err := readWebPUploadPayload(r)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		dir := filepath.Join(deps.UploadsDir, shortID)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to create relay asset dir"})
+			return
+		}
+		existing, _ := os.ReadDir(dir)
+		if len(existing) >= maxAssetsPerRelay {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "relay image limit exceeded (max 16 images)"})
+			return
+		}
+		assetName := fmt.Sprintf("img_%d_%s.webp", len(existing)+1, model.RandomHex(5))
+		if err := os.WriteFile(filepath.Join(dir, assetName), rawBytes, 0o600); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save relay image"})
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"assetId":   assetName,
+			"remoteUrl": fmt.Sprintf("/uploads/%s/%s", shortID, assetName),
+			"bytes":     len(rawBytes),
+		})
+	}
+	r.Post("/api/v1/shares/{shortId}/assets", ownerUploadAssetHandler)
+	r.Post("/api/v1/relay/{shortId}/assets", ownerUploadAssetHandler)
+
+	updateShareSheetHandler := func(w http.ResponseWriter, r *http.Request) {
+		shortID := chi.URLParam(r, "shortId")
+		if !safeIDRegex.MatchString(shortID) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "relay sheet not found"})
+			return
+		}
+		ownerToken := strings.TrimSpace(r.Header.Get("X-Owner-Token"))
+		if err := deps.Store.VerifyShareOwner(r.Context(), shortID, ownerToken); err != nil {
+			status := http.StatusNotFound
+			if errors.Is(err, store.ErrForbiddenOwner) {
+				status = http.StatusForbidden
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		var req commitRelaySheetRequest
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sheet JSON"})
+			return
+		}
+		if err := extractBurnedWebPAssets(deps.UploadsDir, shortID, &req.Sheet); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := validateRelayImageURLs(deps.UploadsDir, shortID, &req.Sheet); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+
+		rec, err := deps.Store.UpdateShareSheet(r.Context(), shortID, ownerToken, req.Sheet)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, store.ErrForbiddenOwner) || errors.Is(err, model.ErrConfidentialSheetForbidden) {
+				status = http.StatusForbidden
+			} else if errors.Is(err, store.ErrShareNotFound) {
+				status = http.StatusNotFound
+			}
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+			return
+		}
+
+		if deps.Hub != nil {
+			deps.Hub.BroadcastPatch(rec, model.ShareOp{
+				OpID: "own_sync_" + model.RandomHex(4),
+				Type: "owner_update",
+			})
+		}
+
+		base := resolvePublicBase(deps.PublicBaseURL, r)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"shortId":          rec.ShortID,
+			"shareUrl":         fmt.Sprintf("%s/s/%s", base, rec.ShortID),
+			"rev":              rec.Rev,
+			"allowGuestAppend": rec.AllowGuestAppend,
+			"hasPassword":      rec.HasPassword,
+			"expiresAt":        rec.ExpiresAt.UnixMilli(),
+			"sheet":            rec.Sheet,
+		})
+	}
+	r.Put("/api/v1/shares/{shortId}", updateShareSheetHandler)
+	r.Put("/api/v1/relay/{shortId}", updateShareSheetHandler)
+
 	// Idempotent HTTP delta op endpoint (used by Android WorkManager & weak-network fallback)
 	postOpHandler := func(w http.ResponseWriter, r *http.Request) {
 		shortID := chi.URLParam(r, "shortId")

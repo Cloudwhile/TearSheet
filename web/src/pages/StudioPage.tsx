@@ -70,6 +70,7 @@ import {
 import { Desk } from '@/components/ui/desk';
 import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
+import { ConfirmDangerDialog } from '@/components/ui/ConfirmDangerDialog';
 import { Icon } from '@/components/ui/icon';
 import {
   Drawer,
@@ -186,8 +187,10 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     setStatusToast(next ? { id: Date.now() + Math.random(), text: next } : null);
   }, []);
 
-  // Share Modal
+  // Share Modal & Destructive Action Confirmation
   const [shareOpen, setShareOpen] = useState(false);
+  const [confirmDeleteSheetOpen, setConfirmDeleteSheetOpen] = useState(false);
+  const [confirmClearComposer, setConfirmClearComposer] = useState(false);
   const [tearingAnim, setTearingAnim] = useState(false);
   const [tearResetKey, setTearResetKey] = useState(0);
   const [lastAudit, setLastAudit] = useState<PrivacyAuditSnapshot | null>(null);
@@ -1131,7 +1134,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           }}
           onCreateBlankSheet={createBlankSheet}
           onCreatePlainMemoSheet={createPlainMemoSheet}
-          onDeleteActiveSheet={deleteActiveSheet}
+          onDeleteActiveSheet={() => setConfirmDeleteSheetOpen(true)}
           onOpenComposer={() => setComposerOpen(true)}
           onOpenCameraIngest={() => composerFileRef.current?.click()}
           onTriggerTearShare={triggerTearAndShare}
@@ -1392,7 +1395,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                   variant="ghost"
                   size="xs"
                   seed="del-sheet-lg"
-                  onClick={deleteActiveSheet}
+                  onClick={() => setConfirmDeleteSheetOpen(true)}
                   aria-label="删除当前便签"
                   className="text-red"
                 >
@@ -1476,8 +1479,27 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
       </div>
       )}
 
+      <ConfirmDangerDialog
+        open={confirmDeleteSheetOpen && Boolean(activeSheet)}
+        onClose={() => setConfirmDeleteSheetOpen(false)}
+        title="确认删除整张便签？"
+        description={`删除后该便签（共 ${activeSheet?.blocks.length ?? 0} 条内容）将从本地活页夹永久移除，无法恢复。`}
+        previewText={activeSheet?.title.trim() || '无标题便签'}
+        confirmLabel="确认删除整页"
+        onConfirm={() => {
+          setConfirmDeleteSheetOpen(false);
+          deleteActiveSheet();
+        }}
+      />
+
       {/* Composer Drawer */}
-      <Drawer open={composerOpen} onOpenChange={setComposerOpen}>
+      <Drawer
+        open={composerOpen}
+        onOpenChange={(next) => {
+          setComposerOpen(next);
+          if (!next) setConfirmClearComposer(false);
+        }}
+      >
         <DrawerContent
           stock="pad"
           tapeKind="kraft"
@@ -1490,26 +1512,52 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
                 <Icon name="sparkles" size={18} />
                 智能入纸
               </DrawerTitle>
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                seed="composer-clear-all"
-                disabled={
-                  busyStructuring ||
-                  (!rawInput && !attachedSanitizedImg && !pendingCandidates)
-                }
-                onClick={() => {
-                  setRawInput('');
-                  setAttachedSanitizedImg(null);
-                  setPendingCandidates(null);
-                }}
-                aria-label="一键清空智能入纸内容"
-                className="min-h-8 px-2.5 text-xs text-red disabled:text-ink-muted/45"
-              >
-                <Icon name="trash" size={13} />
-                清空内容
-              </Button>
+              {!confirmClearComposer ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  seed="composer-clear-all"
+                  disabled={
+                    busyStructuring ||
+                    (!rawInput && !attachedSanitizedImg && !pendingCandidates)
+                  }
+                  onClick={() => setConfirmClearComposer(true)}
+                  aria-label="一键清空智能入纸内容"
+                  className="min-h-8 px-2.5 text-xs text-red disabled:text-ink-muted/45"
+                >
+                  <Icon name="trash" size={13} />
+                  清空内容
+                </Button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setConfirmClearComposer(false)}
+                    className="min-h-8 px-2 text-xs"
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    seed="composer-confirm-clear"
+                    onClick={() => {
+                      setRawInput('');
+                      setAttachedSanitizedImg(null);
+                      setPendingCandidates(null);
+                      setConfirmClearComposer(false);
+                    }}
+                    className="min-h-8 px-2.5 text-xs"
+                  >
+                    <Icon name="trash" size={12} />
+                    确认清空
+                  </Button>
+                </div>
+              )}
             </div>
             <DrawerDescription className="font-hand text-xs text-ink-soft sm:text-sm">
               粘贴聊天通知、杂乱草稿或添加图片，自动遮住隐私信息并整理成便签

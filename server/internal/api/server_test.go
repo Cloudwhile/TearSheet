@@ -917,6 +917,56 @@ func TestStampColorPreservationImageStampAndRemoveAuthorization(t *testing.T) {
 			if len(ownerRes.Sheet.Blocks[0].Stamps) != 0 {
 				t.Fatalf("expected sheet owner with X-Owner-Token to delete stamp, got %d remaining", len(ownerRes.Sheet.Blocks[0].Stamps))
 			}
+
+			// 5. Owner in-place sheet update (PUT /api/v1/relay/{shortId}) updates content; unauthorized PUT returns 403
+			updBody, _ := json.Marshal(map[string]any{
+				"sheet": map[string]any{
+					"id":        "s_stamp_test",
+					"seed":      888,
+					"title":     "重写后的新便签标题",
+					"stock":     "grid",
+					"createdAt": 1000,
+					"updatedAt": 2000,
+					"blocks": []any{
+						map[string]any{
+							"id":      "todo_new_1",
+							"type":    "todo",
+							"checked": f,
+							"spans":   []any{map[string]any{"kind": "text", "text": "全新的第二版待办内容"}},
+						},
+					},
+				},
+			})
+			badPutReq, _ := http.NewRequest(http.MethodPut, h.ts.URL+"/api/v1/relay/"+sess.ShortID, bytes.NewReader(updBody))
+			badPutReq.Header.Set("Content-Type", "application/json")
+			badPutReq.Header.Set("X-Owner-Token", "own_wrong_token")
+			badPutResp, _ := http.DefaultClient.Do(badPutReq)
+			badPutResp.Body.Close()
+			if badPutResp.StatusCode != http.StatusForbidden {
+				t.Fatalf("expected 403 Forbidden for wrong ownerToken PUT, got %d", badPutResp.StatusCode)
+			}
+
+			okPutReq, _ := http.NewRequest(http.MethodPut, h.ts.URL+"/api/v1/relay/"+sess.ShortID, bytes.NewReader(updBody))
+			okPutReq.Header.Set("Content-Type", "application/json")
+			okPutReq.Header.Set("X-Owner-Token", sess.OwnerToken)
+			okPutResp, err := http.DefaultClient.Do(okPutReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			okPutResp.Body.Close()
+			if okPutResp.StatusCode != http.StatusOK {
+				t.Fatalf("expected 200 OK for valid owner PUT, got %d", okPutResp.StatusCode)
+			}
+
+			verifyGet, _ := http.Get(h.ts.URL + "/api/v1/relay/" + sess.ShortID)
+			var verifyData struct {
+				Sheet model.TearSheet `json:"sheet"`
+			}
+			_ = json.NewDecoder(verifyGet.Body).Decode(&verifyData)
+			verifyGet.Body.Close()
+			if verifyData.Sheet.Title != "重写后的新便签标题" || verifyData.Sheet.Blocks[0].Spans[0].Text != "全新的第二版待办内容" {
+				t.Fatalf("expected updated sheet content after owner PUT, got %+v", verifyData.Sheet)
+			}
 		})
 	}
 }

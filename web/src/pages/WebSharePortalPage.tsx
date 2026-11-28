@@ -10,6 +10,7 @@ import {
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { TearShareModal } from '@/components/share/TearShareModal';
+import { ConfirmDangerDialog } from '@/components/ui/ConfirmDangerDialog';
 import { Desk } from '@/components/ui/desk';
 import { Paper } from '@/components/ui/paper';
 import { IndexCard, IndexCardContent, IndexCardHeader, IndexCardTitle } from '@/components/ui/index-card';
@@ -43,6 +44,8 @@ function createCleanEmptyDraft(): TearSheet {
     headerStamp: null,
     stickers: [],
     blocks: [],
+    shareMeta: null,
+    tornAt: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -88,12 +91,18 @@ function savePublishedLinks(items: SavedPublishedLink[]): void {
 }
 
 interface WebSharePortalPageProps {
+  resetDraftKey?: number;
   onOpenCollabShortId: (shortId: string) => void;
 }
 
-export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPageProps) {
+export function WebSharePortalPage({
+  resetDraftKey = 0,
+  onOpenCollabShortId,
+}: WebSharePortalPageProps) {
   const joinLinkInputId = useId();
-  const [draft, setDraft] = useState<TearSheet>(loadSavedWebDraft);
+  const [draft, setDraft] = useState<TearSheet>(() =>
+    resetDraftKey > 0 ? createCleanEmptyDraft() : loadSavedWebDraft(),
+  );
   const [publishedLinks, setPublishedLinks] = useState<SavedPublishedLink[]>(() =>
     loadActivePublishedLinks(),
   );
@@ -104,7 +113,29 @@ export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPagePr
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [qrPreviewLink, setQrPreviewLink] = useState<SavedPublishedLink | null>(null);
   const [undoDelete, setUndoDelete] = useState<Block | null>(null);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
+  const [pendingRevokeItem, setPendingRevokeItem] = useState<SavedPublishedLink | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const handledResetKeyRef = useRef(0);
+
+  const executeResetBlankDraft = useCallback(() => {
+    const fresh = createCleanEmptyDraft();
+    setDraft(fresh);
+    setUndoDelete(null);
+    setConfirmResetOpen(false);
+    try {
+      localStorage.setItem(WEB_DRAFT_STORAGE_KEY, JSON.stringify(fresh));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (resetDraftKey > 0 && resetDraftKey !== handledResetKeyRef.current) {
+      handledResetKeyRef.current = resetDraftKey;
+      executeResetBlankDraft();
+    }
+  }, [executeResetBlankDraft, resetDraftKey]);
 
   useEffect(() => {
     if (!undoDelete) return;
@@ -215,17 +246,6 @@ export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPagePr
     }, 480);
   };
 
-  const handleResetBlankDraft = () => {
-    const fresh = createCleanEmptyDraft();
-    setDraft(fresh);
-    setUndoDelete(null);
-    try {
-      localStorage.setItem(WEB_DRAFT_STORAGE_KEY, JSON.stringify(fresh));
-    } catch {
-      // ignore
-    }
-  };
-
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const cleaned = joinLinkText.trim();
@@ -258,6 +278,7 @@ export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPagePr
     if (draft.shareMeta?.shortId === item.shortId) {
       setDraft((prev) => ({ ...prev, shareMeta: null }));
     }
+    setPendingRevokeItem(null);
   };
 
   const hasAnyDraftContent = Boolean(draft.title.trim() || draft.subtitle?.trim() || draft.blocks.length > 0);
@@ -300,7 +321,7 @@ export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPagePr
               variant="ghost"
               size="sm"
               seed="web-clear-draft"
-              onClick={handleResetBlankDraft}
+              onClick={() => setConfirmResetOpen(true)}
               className="min-h-9 text-xs text-ink-soft"
             >
               <Icon name="plus" size={14} />
@@ -516,7 +537,7 @@ export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPagePr
                           variant="ghost"
                           size="xs"
                           seed={`rev:${item.shortId}`}
-                          onClick={() => void handleRevokePublished(item)}
+                          onClick={() => setPendingRevokeItem(item)}
                           className="text-red"
                         >
                           销毁
@@ -552,23 +573,53 @@ export function WebSharePortalPage({ onOpenCollabShortId }: WebSharePortalPagePr
         sheet={draft}
         onRequestAddPhoto={() => photoInputRef.current?.click()}
         onOpenCollabShortId={onOpenCollabShortId}
+        onStartNewDraft={() => {
+          setShareModalOpen(false);
+          executeResetBlankDraft();
+        }}
         onShareUpdated={(meta) => {
+          const currentTitle = latestDraftRef.current.title.trim() || '无标题分享单';
           setDraft((prev) => ({ ...prev, shareMeta: meta }));
           if (meta) {
             setPublishedLinks((prev) => {
+              const existing = prev.find((p) => p.shortId === meta.shortId);
               const entry: SavedPublishedLink = {
                 shortId: meta.shortId,
-                title: draft.title.trim() || '无标题分享单',
+                title: currentTitle,
                 shareUrl: meta.shareUrl,
                 expiresAt: meta.expiresAt,
                 hasPassword: meta.hasPassword,
-                ownerToken: meta.ownerToken,
-                createdAt: Date.now(),
+                ownerToken: meta.ownerToken ?? existing?.ownerToken,
+                createdAt: existing?.createdAt ?? Date.now(),
               };
               const deduped = [entry, ...prev.filter((p) => p.shortId !== meta.shortId)];
               savePublishedLinks(deduped);
               return deduped;
             });
+          }
+        }}
+      />
+
+      <ConfirmDangerDialog
+        open={confirmResetOpen}
+        onClose={() => setConfirmResetOpen(false)}
+        title="确认清空当前内容并重写？"
+        description="当前便签草稿将被清空以便编写新内容（下方「本机已发布的有效链接」不会受影响）。"
+        previewText={draft.title.trim() || `${draft.blocks.length} 条内容`}
+        confirmLabel="确认清空重写"
+        onConfirm={executeResetBlankDraft}
+      />
+
+      <ConfirmDangerDialog
+        open={Boolean(pendingRevokeItem)}
+        onClose={() => setPendingRevokeItem(null)}
+        title="确认立即销毁该分享链接？"
+        description="销毁后对应的分享链接与二维码将立即失效，其他人将无法再打开或协作。"
+        previewText={pendingRevokeItem?.title}
+        confirmLabel="确认销毁"
+        onConfirm={() => {
+          if (pendingRevokeItem) {
+            void handleRevokePublished(pendingRevokeItem);
           }
         }}
       />

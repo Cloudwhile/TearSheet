@@ -14,6 +14,49 @@ export interface PublishToRelayParams {
   onProgress?: (stageLabel: string) => void;
 }
 
+export interface UpdateRelaySheetParams {
+  sheet: TearSheet;
+  existingMeta: ShareMeta;
+  onProgress?: (stageLabel: string) => void;
+}
+
+/**
+ * Computes a deterministic fingerprint of a sheet's authored content (title, subtitle,
+ * paper stock, sheetKind, dueAt, headerStamp, and block text/styles/photos).
+ * Used to detect when the author rewrites or edits a sheet after publishing a QR code
+ * so TearShareModal never silently serves a stale QR code from earlier content.
+ */
+export function computeShareContentFingerprint(sheet: TearSheet): string {
+  const safe = stripSheetForShare(sheet);
+  const payload = {
+    title: safe.title.trim(),
+    subtitle: (safe.subtitle ?? '').trim(),
+    sheetKind: safe.sheetKind ?? 'checklist',
+    stock: safe.stock,
+    dueAt: safe.dueAt ?? null,
+    headerStamp: safe.headerStamp ?? null,
+    blocks: safe.blocks.map((b) => ({
+      id: b.id,
+      type: b.type,
+      dueAt: b.dueAt ?? null,
+      calloutTone: b.calloutTone ?? null,
+      spans: b.spans ?? [],
+      img: b.image
+        ? {
+            cap: b.image.caption ?? '',
+            flt: b.image.filter ?? 'normal',
+            washi: b.image.washiColor ?? 'amber',
+            masks: (b.image.masks ?? []).length,
+            srcSig: b.image.localDataUrl
+              ? `L:${b.image.localDataUrl.length}:${b.image.localDataUrl.slice(-32)}`
+              : `R:${(b.image.remoteUrl ?? '').split('?')[0]}`,
+          }
+        : null,
+    })),
+  };
+  return JSON.stringify(payload);
+}
+
 interface RelaySessionResponse {
   shortId: string;
   uploadToken: string;
@@ -182,6 +225,87 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
     expiresAt: commitData.expiresAt ?? sessData.expiresAt ?? Date.now() + 86400_000,
     allowGuestAppend: commitData.allowGuestAppend ?? allowGuestAppend,
     rev: commitData.rev ?? 1,
+    publishedFingerprint: computeShareContentFingerprint(sheet),
+  };
+}
+
+export async function updateRelaySheet(params: UpdateRelaySheetParams): Promise<ShareMeta> {
+  const { sheet, existingMeta, onProgress } = params;
+  assertSheetAllowsNetwork(sheet, 'update_share_link');
+  if (!existingMeta.shortId || !existingMeta.ownerToken) {
+    throw new Error('缺少原分享链接凭证，请直接生成新分享链接');
+  }
+
+  const apiBase = getApiBaseUrl();
+  const stripped = stripSheetForShare(sheet);
+  const newImageBlocks = stripped.blocks.filter(
+    (b) => b.type === 'polaroid' && Boolean(b.image?.localDataUrl),
+  );
+
+  for (let i = 0; i < newImageBlocks.length; i++) {
+    const block = newImageBlocks[i];
+    if (!block.image?.localDataUrl) continue;
+
+    onProgress?.(`正在同步新图片 (${i + 1}/${newImageBlocks.length})…`);
+    const burnedWebP = await burnMasksIntoWebP(
+      block.image.localDataUrl,
+      block.image.masks ?? [],
+      block.image.filter ?? 'normal',
+      sheet.seed + i * 19,
+    );
+    const blob = webpDataUrlToBlob(burnedWebP);
+    const formData = new FormData();
+    formData.append('file', blob, `sheet_upd_${i + 1}.webp`);
+
+    const upResp = await fetch(
+      `${apiBase}/api/v1/relay/${encodeURIComponent(existingMeta.shortId)}/assets`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Owner-Token': existingMeta.ownerToken,
+        },
+        body: formData,
+      },
+    );
+    const upData = (await upResp.json().catch(() => ({}))) as Partial<RelayAssetUploadResponse> & {
+      error?: string;
+    };
+    if (!upResp.ok || !upData.remoteUrl) {
+      throw new Error(upData.error || `上传第 ${i + 1} 张新图片失败 (${upResp.status})`);
+    }
+    block.image.remoteUrl = upData.remoteUrl;
+    block.image.localDataUrl = undefined;
+    block.image.masks = [];
+  }
+
+  onProgress?.('正在同步更新二维码内容…');
+  const putResp = await fetch(
+    `${apiBase}/api/v1/relay/${encodeURIComponent(existingMeta.shortId)}`,
+    {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Owner-Token': existingMeta.ownerToken,
+      },
+      body: JSON.stringify({ sheet: stripped }),
+    },
+  );
+  const putData = (await putResp.json().catch(() => ({}))) as Partial<RelayCommitResponse> & {
+    error?: string;
+  };
+  if (!putResp.ok || !putData.shortId) {
+    throw new Error(putData.error || `同步更新失败 (${putResp.status})，原链接可能已到期`);
+  }
+
+  return {
+    shortId: existingMeta.shortId,
+    shareUrl: existingMeta.shareUrl || `${getPublicServerOrigin()}/s/${existingMeta.shortId}`,
+    ownerToken: existingMeta.ownerToken,
+    hasPassword: Boolean(putData.hasPassword ?? existingMeta.hasPassword),
+    expiresAt: putData.expiresAt ?? existingMeta.expiresAt,
+    allowGuestAppend: putData.allowGuestAppend ?? existingMeta.allowGuestAppend,
+    rev: putData.rev ?? existingMeta.rev + 1,
+    publishedFingerprint: computeShareContentFingerprint(sheet),
   };
 }
 

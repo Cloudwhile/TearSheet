@@ -19,6 +19,7 @@ import { Progress } from '@/components/ui/progress';
 import { Tally } from '@/components/ui/tally';
 import { Mascot } from '@/components/ui/mascot';
 import { Button } from '@/components/ui/button';
+import { ConfirmDangerDialog } from '@/components/ui/ConfirmDangerDialog';
 import { Input } from '@/components/ui/input';
 import { Icon } from '@/components/ui/icon';
 import { postRelayShareOp } from '@/lib/relay/relayClient';
@@ -27,7 +28,11 @@ import {
   SelectionStyleTooltip,
   type ActiveTextSelection,
 } from './SelectionStyleTooltip';
-import { DeadlinePopover } from './DeadlinePopover';
+import {
+  DeadlinePopover,
+  dispatchExclusiveOverlay,
+  EXCLUSIVE_OVERLAY_EVENT,
+} from './DeadlinePopover';
 import {
   StationaryTopClipStub,
   TopPerforationPullZone,
@@ -141,6 +146,60 @@ export function SheetCanvas({
   const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
   const [noteDraft, setNoteDraft] = useState('');
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
+  const [pendingDeleteBlock, setPendingDeleteBlock] = useState<{
+    block: Block;
+    title: string;
+    description: string;
+    preview: string;
+  } | null>(null);
+
+  const requestDeleteBlock = useCallback((targetBlock: Block) => {
+    const plain = (targetBlock.spans ?? [])
+      .map((sp) => (sp.kind === 'redacted' || sp.masked ? '[隐私胶带]' : sp.text ?? ''))
+      .join('')
+      .trim();
+    if (targetBlock.type === 'polaroid') {
+      setPendingDeleteBlock({
+        block: targetBlock,
+        title: '确认删除这张插图？',
+        description: '删除后该插图将从当前便签中移除。',
+        preview: targetBlock.image?.caption?.trim() || '便签插图',
+      });
+      return;
+    }
+    if (targetBlock.type === 'todo') {
+      setPendingDeleteBlock({
+        block: targetBlock,
+        title: '确认删除这条待办？',
+        description: '删除后该待办事项及已盖印章将从当前便签移除。',
+        preview: plain || '未命名待办',
+      });
+      return;
+    }
+    setPendingDeleteBlock({
+      block: targetBlock,
+      title: '确认删除这段内容？',
+      description: '删除后该段落将从当前便签中移除。',
+      preview: plain || '便签段落',
+    });
+  }, []);
+
+  useEffect(() => {
+    if (activeSelection) {
+      dispatchExclusiveOverlay('selection-style-tooltip');
+    }
+  }, [activeSelection]);
+
+  useEffect(() => {
+    const onExclusive = (ev: Event) => {
+      const custom = ev as CustomEvent<{ sourceId?: string }>;
+      if (custom.detail?.sourceId && custom.detail.sourceId !== 'selection-style-tooltip') {
+        setActiveSelection((prev) => (prev === null ? prev : null));
+      }
+    };
+    window.addEventListener(EXCLUSIVE_OVERLAY_EVENT, onExclusive);
+    return () => window.removeEventListener(EXCLUSIVE_OVERLAY_EVENT, onExclusive);
+  }, []);
 
   interface DragReorderSession {
     blockId: string;
@@ -943,19 +1002,7 @@ export function SheetCanvas({
                       ),
                     }))
                   }
-                  onDeleteImage={
-                    editable
-                      ? () => {
-                          onUndoableDelete?.(block);
-                          setLiveStatus('已删除一张插图');
-                          onUpdateSheet?.((prev) => ({
-                            ...prev,
-                            updatedAt: Date.now(),
-                            blocks: prev.blocks.filter((b) => b.id !== block.id),
-                          }));
-                        }
-                      : undefined
-                  }
+                  onDeleteImage={editable ? () => requestDeleteBlock(block) : undefined}
                 />
               </li>
             );
@@ -1034,14 +1081,7 @@ export function SheetCanvas({
                         {editable && (
                           <button
                             type="button"
-                            onClick={() => {
-                              onUndoableDelete?.(block);
-                              onUpdateSheet?.((prev) => ({
-                                ...prev,
-                                updatedAt: Date.now(),
-                                blocks: prev.blocks.filter((b) => b.id !== block.id),
-                              }));
-                            }}
+                            onClick={() => requestDeleteBlock(block)}
                             aria-label="撕除便签段落"
                             className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-soft hover:bg-red/12 hover:text-red"
                           >
@@ -1143,14 +1183,7 @@ export function SheetCanvas({
                       {editable && (
                         <button
                           type="button"
-                          onClick={() => {
-                            onUndoableDelete?.(block);
-                            onUpdateSheet?.((prev) => ({
-                              ...prev,
-                              updatedAt: Date.now(),
-                              blocks: prev.blocks.filter((b) => b.id !== block.id),
-                            }));
-                          }}
+                          onClick={() => requestDeleteBlock(block)}
                           aria-label="撕除此段"
                           className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-pencil-text hover:bg-red/10 hover:text-red"
                         >
@@ -1204,19 +1237,7 @@ export function SheetCanvas({
                   ),
                 }))
               }
-              onDelete={
-                editable
-                  ? () => {
-                      onUndoableDelete?.(block);
-                      setLiveStatus('已撕除一条待办');
-                      onUpdateSheet?.((prev) => ({
-                        ...prev,
-                        updatedAt: Date.now(),
-                        blocks: prev.blocks.filter((b) => b.id !== block.id),
-                      }));
-                    }
-                  : undefined
-              }
+              onDelete={editable ? () => requestDeleteBlock(block) : undefined}
               onStamp={(label, color, imageDataUrl) =>
                 handleStampBlock(block.id, label, color, imageDataUrl)
               }
@@ -1249,6 +1270,33 @@ export function SheetCanvas({
           );
         })}
       </ul>
+
+      <ConfirmDangerDialog
+        open={Boolean(pendingDeleteBlock)}
+        onClose={() => setPendingDeleteBlock(null)}
+        title={pendingDeleteBlock?.title ?? '确认删除？'}
+        description={pendingDeleteBlock?.description ?? '删除后将从当前便签移除。'}
+        previewText={pendingDeleteBlock?.preview}
+        confirmLabel="确认删除"
+        onConfirm={() => {
+          if (!pendingDeleteBlock) return;
+          const target = pendingDeleteBlock.block;
+          setPendingDeleteBlock(null);
+          onUndoableDelete?.(target);
+          setLiveStatus(
+            target.type === 'polaroid'
+              ? '已删除一张插图'
+              : target.type === 'todo'
+                ? '已撕除一条待办'
+                : '已删除一段内容',
+          );
+          onUpdateSheet?.((prev) => ({
+            ...prev,
+            updatedAt: Date.now(),
+            blocks: prev.blocks.filter((b) => b.id !== target.id),
+          }));
+        }}
+      />
 
       <div aria-live="polite" aria-atomic="true" className="sr-only">
         {liveStatus}

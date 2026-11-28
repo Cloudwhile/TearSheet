@@ -346,9 +346,14 @@ export function stripSheetForShare(sheet: TearSheet): TearSheet {
           kind: sp.kind,
           text: sp.text ?? '',
         };
-        if (sp.color) {
-          cleanSpan.color = sp.color;
-        }
+        if (sp.color) cleanSpan.color = sp.color;
+        if (sp.bold) cleanSpan.bold = true;
+        if (sp.italic) cleanSpan.italic = true;
+        if (sp.underline) cleanSpan.underline = true;
+        if (sp.strikethrough) cleanSpan.strikethrough = true;
+        if (sp.textColor) cleanSpan.textColor = sp.textColor;
+        if (sp.bgColor) cleanSpan.bgColor = sp.bgColor;
+        if (sp.fontSize) cleanSpan.fontSize = sp.fontSize;
         return cleanSpan;
       });
     }

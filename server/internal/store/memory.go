@@ -265,6 +265,75 @@ func (m *MemoryRelayStore) VerifyShareAccess(_ context.Context, shortID string, 
 	return ErrInvalidPassword
 }
 
+func (m *MemoryRelayStore) VerifyShareOwner(_ context.Context, shortID string, ownerToken string) error {
+	if ownerToken == "" {
+		return ErrForbiddenOwner
+	}
+	now := time.Now()
+	m.mu.RLock()
+	entry, ok := m.shares[shortID]
+	if !ok || !entry.expiresAt.After(now) {
+		m.mu.RUnlock()
+		return ErrShareNotFound
+	}
+	ownHash := append([]byte(nil), entry.ownerTokenHash...)
+	m.mu.RUnlock()
+
+	if subtle.ConstantTimeCompare(ownHash, hashToken(ownerToken)) != 1 {
+		return ErrForbiddenOwner
+	}
+	return nil
+}
+
+func (m *MemoryRelayStore) UpdateShareSheet(_ context.Context, shortID string, ownerToken string, sheet model.TearSheet) (ShareRecord, error) {
+	if ownerToken == "" {
+		return ShareRecord{}, ErrForbiddenOwner
+	}
+	if err := model.ValidateAndSanitizeSharedSheet(&sheet); err != nil {
+		return ShareRecord{}, err
+	}
+	rawJSON, err := json.Marshal(sheet)
+	if err != nil {
+		return ShareRecord{}, err
+	}
+	givenHash := hashToken(ownerToken)
+	now := time.Now()
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	entry, ok := m.shares[shortID]
+	if !ok || !entry.expiresAt.After(now) {
+		if ok {
+			clear(entry.sheetJSON)
+			delete(m.shares, shortID)
+		}
+		return ShareRecord{}, ErrShareNotFound
+	}
+	if subtle.ConstantTimeCompare(entry.ownerTokenHash, givenHash) != 1 {
+		return ShareRecord{}, ErrForbiddenOwner
+	}
+
+	clear(entry.sheetJSON)
+	entry.sheetJSON = rawJSON
+	entry.rev++
+	entry.updatedAt = now
+
+	var outSheet model.TearSheet
+	_ = json.Unmarshal(rawJSON, &outSheet)
+	decorateSheetAssetURLs(&outSheet, shortID, entry.passwordHash)
+	return ShareRecord{
+		ShortID:          entry.shortID,
+		Sheet:            outSheet,
+		AllowGuestAppend: entry.allowGuestAppend,
+		HasPassword:      len(entry.passwordHash) > 0,
+		Rev:              entry.rev,
+		ExpiresAt:        entry.expiresAt,
+		CreatedAt:        entry.createdAt,
+		UpdatedAt:        entry.updatedAt,
+	}, nil
+}
+
 func (m *MemoryRelayStore) ShareAssetAccessKey(_ context.Context, shortID string) (string, bool, error) {
 	now := time.Now()
 	m.mu.RLock()

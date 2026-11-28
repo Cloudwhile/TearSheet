@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { Block, StampMark } from '@/types/sheet';
 import { spanCharLength } from '@/lib/ink/spanRangeStyler';
 import { HandCheckbox, InlineSpanView, RubberStamp } from '@/components/ink/PaperPrimitives';
-import { DeadlinePopover } from './DeadlinePopover';
+import {
+  DeadlinePopover,
+  dispatchExclusiveOverlay,
+  EXCLUSIVE_OVERLAY_EVENT,
+} from './DeadlinePopover';
 import { CustomStampBar } from './CustomStampBar';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -75,9 +79,22 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
   } | null>(null);
 
   const [trayOpen, setTrayOpen] = useState(false);
+  const [deadlineOpen, setDeadlineOpen] = useState(false);
   const [editingText, setEditingText] = useState(false);
   const [draftText, setDraftText] = useState('');
   const [swipeDx, setSwipeDx] = useState(0);
+  const traySourceId = `tray:${block.id}`;
+
+  useEffect(() => {
+    const onExclusiveOverlay = (ev: Event) => {
+      const custom = ev as CustomEvent<{ sourceId?: string }>;
+      if (custom.detail?.sourceId && custom.detail.sourceId !== traySourceId) {
+        setTrayOpen(false);
+      }
+    };
+    window.addEventListener(EXCLUSIVE_OVERLAY_EVENT, onExclusiveOverlay);
+    return () => window.removeEventListener(EXCLUSIVE_OVERLAY_EVENT, onExclusiveOverlay);
+  }, [traySourceId]);
 
   const plainSummary = (block.spans ?? [])
     .map((s) => (s.kind === 'redacted' || s.masked ? '[隐私胶带]' : s.text ?? ''))
@@ -261,7 +278,7 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
             aria-hidden="true"
             className="pointer-events-none absolute inset-y-1 end-0 flex items-center rounded-xs bg-red/14 px-2.5 font-hand text-xs font-bold text-red"
           >
-            {swipeDx <= SWIPE_DELETE_THRESHOLD_PX ? '松手删除' : '左滑删除'}
+            {swipeDx <= SWIPE_DELETE_THRESHOLD_PX ? '松手确认删除' : '左滑删除'}
           </div>
         )}
 
@@ -356,8 +373,8 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                 )}
               </div>
 
-              {/* Per-Task Independent Deadline Chip (always shown if set, or editable via tray) */}
-              {(Boolean(block.dueAt) || trayOpen) && onChangeDueAt && (
+              {/* Per-Task Independent Deadline Chip (always shown if set, or while tray/popover is open) */}
+              {(Boolean(block.dueAt) || trayOpen || deadlineOpen) && onChangeDueAt && (
                 <div className="mt-1">
                   <DeadlinePopover
                     dueAt={block.dueAt}
@@ -367,6 +384,12 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                     compact
                     disabled={!editable}
                     labelPrefix="任务截止"
+                    onOpenChange={(nextOpen) => {
+                      setDeadlineOpen(nextOpen);
+                      if (nextOpen) {
+                        setTrayOpen(false);
+                      }
+                    }}
                   />
                 </div>
               )}
@@ -377,7 +400,16 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
               {editable ? (
                 <button
                   type="button"
-                  onClick={() => setTrayOpen((v) => !v)}
+                  onClick={() => {
+                    setTrayOpen((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        window.getSelection()?.removeAllRanges();
+                        dispatchExclusiveOverlay(traySourceId);
+                      }
+                      return next;
+                    });
+                  }}
                   aria-expanded={trayOpen}
                   aria-label={`展开任务工具栏：${plainSummary}`}
                   title="设置截止时间 / 改字 / 盖章 / 删除（选中文字可直接弹出样式框）"
@@ -395,7 +427,15 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                   variant={trayOpen ? 'secondary' : 'outline'}
                   size="xs"
                   seed={`collab-stamp:${seed}`}
-                  onClick={() => setTrayOpen((v) => !v)}
+                  onClick={() => {
+                    setTrayOpen((prev) => {
+                      const next = !prev;
+                      if (next) {
+                        dispatchExclusiveOverlay(traySourceId);
+                      }
+                      return next;
+                    });
+                  }}
                   aria-expanded={trayOpen}
                   aria-label={`给「${plainSummary}」盖互动印章`}
                   className="mt-1 min-h-9 px-2.5"
