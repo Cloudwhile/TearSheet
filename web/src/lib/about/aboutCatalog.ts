@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.1.0-alpha.1';
+export const APP_VERSION = '0.1.0-alpha.2';
 export const APP_LICENSE = 'AGPL-3.0-only';
 export const GITHUB_REPO_SLUG = 'Cloudwhile/TearSheet';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_SLUG}`;
@@ -26,6 +26,17 @@ export interface OpenSourceComponentItem {
 }
 
 export const BUILTIN_RELEASE_NOTES: VersionReleaseNote[] = [
+  {
+    version: 'v0.1.0-alpha.2',
+    publishedAt: '2026-11-28',
+    channel: 'preview',
+    htmlUrl: `${GITHUB_REPO_URL}/releases/tag/v0.1.0-alpha.2`,
+    markdown: `### 本次更新重点（v0.1.0-alpha.2）
+
+- **安卓端流畅度大幅提升**：重构移动端手绘墨迹合成管线，移除高开销离屏蒙版与重复桌面端挂载，优化滑动删除手势、底部页签瞬时切换与本地自动保存防抖，高分屏滚动与切页顺滑跟手。
+- **到期闹铃挂接系统通知栏**：响铃触发时同步弹出高优先级系统通知，清晰显示提醒来源与对应活页内容；支持直接在下拉通知栏点击 **「停止响铃」** 立即静音，或点击 **「查看便签」** 直达对应活页。
+- **贴纸与印章缓存优化**：修复贴纸与吉祥物跨页切换时的矢量缓存命中逻辑，降低重复渲染开销。`,
+  },
   {
     version: 'v0.1.0-alpha.1',
     publishedAt: '2026-11-28',
