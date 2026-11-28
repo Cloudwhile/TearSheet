@@ -102,7 +102,7 @@ const rows = assetMeta
 const deploySection = [
   '### 升级与部署说明 (Upgrade & Deployment)',
   '',
-  '- **Android 客户端**：下载下方 `.apk` 安装包直接安装（已安装旧版可直接覆盖升级，或通过客户端内「设置 → 关于 → 检查版本更新」获取）。',
+  '- **Android 客户端**：下载下方 `.apk` 安装包覆盖安装；`v0.1.0-alpha.3` 及后续版本客户端支持启动自动检测新版本、应用内底部轻量进度后台下载、自动调起系统安装并在升级完成后自动清理安装包。',
   '- **Docker 容器部署（GHCR 多架构镜像 `linux/amd64`、`linux/arm64`）**：',
   '',
   '```bash',
