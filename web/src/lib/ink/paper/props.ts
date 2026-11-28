@@ -435,7 +435,7 @@ export interface CurlOpts extends PropOpts {
 }
 
 export function curlMarkup(r: Rng, id: string, c: number, color = 'sticky-yellow'): string {
-  const col = tok(color)
+  const col = color.startsWith('var(') ? color : tok(color)
   const jt = () => r.gauss(0, 0.2)
   const a: Pt = [0.2, c + jt()], b: Pt = [c + jt(), 0.2], m: Pt = [c * (0.42 + jt() * 0.05), c * (0.42 + jt() * 0.05)]
   let s = ''

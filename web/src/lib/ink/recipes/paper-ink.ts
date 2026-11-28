@@ -51,7 +51,8 @@ export function drawSheet(ink: Ink, w: number, h: number, p: SheetParams): Outli
   const casts = shadow !== 'none' && farShadow(shadow) !== 'none'
   ink.layer('rest', () => {
     let s = ''
-    if (outline.fibrous && outline.reach > 0.25) s += `<path d="${outlinePath(outline, 'rim', ink.tier)}" fill="${tok(S.base)}" fill-opacity=".42"/>`
+    const baseFill = `var(--ts-sheet-custom-bg, ${tok(S.base)})`
+    if (outline.fibrous && outline.reach > 0.25) s += `<path d="${outlinePath(outline, 'rim', ink.tier)}" fill="${baseFill}" fill-opacity=".42"/>`
     if (contact) s += `<use href="#${gid}" transform="translate(0 ${num(contact.dy)})" fill="var(--ll-umber)" fill-opacity="${contact.a}" opacity="var(--ll-shadow-k)"/>`
     s += faceMark({ d: body, stock: p.stock, seed: ink.seed, ...(casts ? { cast: { kind: shadow as SheetShadowKind, inset: sideInsets(outline, w, h, p.chamfer) } } : {}) })
     s += `<defs><path id="${gid}" d="${body}"/></defs>`
@@ -69,7 +70,7 @@ export function drawSheet(ink: Ink, w: number, h: number, p: SheetParams): Outli
     if (p.stock === 'napkin') s += napkinEmboss(w, h)
     if (p.chamfer) {
       const c = p.chamfer
-      s += `<g transform="translate(${num(w - c)} ${num(h - c)})">${curlMarkup(ink.next('curl'), `${gid}f`, c, S.base)}</g>`
+      s += `<g transform="translate(${num(w - c)} ${num(h - c)})">${curlMarkup(ink.next('curl'), `${gid}f`, c, baseFill)}</g>`
     }
     ink.raw(s, 'under')
     ink.grow([-2, -2, w + 2, h + 2])

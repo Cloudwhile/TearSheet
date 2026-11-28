@@ -43,11 +43,11 @@ export interface BinderSheetScatter {
 export function computeBinderSheetScatter(seed: number, index: number): BinderSheetScatter {
   const rng = createSeededRng((seed ^ ((index + 1) * 0x9e3779b1)) >>> 0);
   const sign = index % 2 === 0 ? -1 : 1;
-  const magDeg = 1.2 + rng() * 1.25;
+  const magDeg = 0.3 + rng() * 0.45;
   const angleDeg = Number((sign * magDeg).toFixed(2));
 
   const xSign = index % 2 === 0 ? -1 : 1;
-  const offsetX = Math.round(xSign * (3 + rng() * 7) + (rng() - 0.5) * 3);
+  const offsetX = Math.round(xSign * (2 + rng() * 4) + (rng() - 0.5) * 2);
 
   const peekStepPx = Math.round(62 + rng() * 12);
   const propRoll = (seed + index * 7) % 5;
@@ -105,12 +105,7 @@ export function BinderSheetItem({
   const customTintVars: React.CSSProperties | undefined =
     !isKraft && sheet.customBgColor
       ? ({
-          '--ll-paper': sheet.customBgColor,
-          '--ll-graph': sheet.customBgColor,
-          '--ll-card': sheet.customBgColor,
-          '--ll-pad': sheet.customBgColor,
-          '--ll-slip': sheet.customBgColor,
-          '--ll-stock': sheet.customBgColor,
+          '--ts-sheet-custom-bg': sheet.customBgColor,
         } as React.CSSProperties)
       : undefined;
 

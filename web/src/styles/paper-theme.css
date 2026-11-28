@@ -602,6 +602,7 @@
   :where(.ll-paper) > :where(:not(svg[data-ink="sheet"], [data-slot="paper-face"], [data-slot="paper-shadow"])) {
     --ll-tilt: initial;
     --ll-stock: initial;
+    --ts-sheet-custom-bg: initial;
     --ll-sheet-shadow: initial;
     --ll-tex-paper: initial;
     --ll-tex-paper-size: initial;
@@ -851,8 +852,8 @@
     rotate: clamp(calc(var(--ll-tilt-max) * -1), var(--ll-tilt, 0deg), var(--ll-tilt-max));
   }
   .ll-paper::before, .ll-face {
-    background-color: var(--ll-stock, var(--ll-paper));
-    background-image: linear-gradient(color-mix(in srgb, var(--ll-stock, var(--ll-paper)) var(--ll-veil, 0%), transparent), color-mix(in srgb, var(--ll-stock, var(--ll-paper)) var(--ll-veil, 0%), transparent)),
+    background-color: var(--ts-sheet-custom-bg, var(--ll-stock, var(--ll-paper)));
+    background-image: linear-gradient(color-mix(in srgb, var(--ts-sheet-custom-bg, var(--ll-stock, var(--ll-paper))) var(--ll-veil, 0%), transparent), color-mix(in srgb, var(--ts-sheet-custom-bg, var(--ll-stock, var(--ll-paper))) var(--ll-veil, 0%), transparent)),
       var(--ll-tex-paper, var(--ll-tex-fibre), var(--ll-tex-relief), var(--ll-tex-cloud)), var(--ll-paper-light);
     background-size: 100% 100%, var(--ll-tex-paper-size, 240px 240px, 192px 192px, 720px 720px), 100% 100%;
     background-position: 0 0, var(--ll-tex-paper-pos, 0 0, 0 0, 0 0), 0 0;
