@@ -31,6 +31,7 @@ import {
   probeRelayServerHealth,
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
+import { registerBackHandler } from '@/lib/native/backNavigation';
 import {
   getOrCreatePersona,
   STAMP_COLOR_SWATCHES,
@@ -85,6 +86,8 @@ interface SettingsWorkspaceProps {
   subPage: SettingsSubPage;
   onChangeSubPage: (next: SettingsSubPage) => void;
   onBackToWorkspace: () => void;
+  onBackFromSubPage?: () => void;
+  subPageBackLabel?: string;
   sheets: TearSheet[];
   currentSheet?: TearSheet;
   onJumpToSheet: (sheetId: string) => void;
@@ -108,6 +111,8 @@ export function SettingsWorkspace({
   subPage,
   onChangeSubPage,
   onBackToWorkspace,
+  onBackFromSubPage,
+  subPageBackLabel,
   sheets,
   currentSheet,
   onJumpToSheet,
@@ -261,6 +266,14 @@ export function SettingsWorkspace({
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   }, [subPage]);
+
+  useEffect(() => {
+    if (!confirmClearAll) return;
+    return registerBackHandler(35, () => {
+      setConfirmClearAll(false);
+      return true;
+    });
+  }, [confirmClearAll]);
 
   useEffect(() => {
     if (!backupFeedback) return;
@@ -637,11 +650,11 @@ export function SettingsWorkspace({
               variant="ghost"
               size="sm"
               seed="settings-back-hub-btn"
-              onClick={() => onChangeSubPage('hub')}
+              onClick={() => (onBackFromSubPage ? onBackFromSubPage() : onChangeSubPage('hub'))}
               className="min-h-9 px-2.5 text-sm"
             >
               <Icon name="arrow-left" size={15} />
-              返回设置
+              {subPageBackLabel ?? '返回设置'}
             </Button>
 
             <span className="font-script text-lg font-bold text-ink">

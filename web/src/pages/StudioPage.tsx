@@ -57,8 +57,8 @@ import {
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
 import {
-  dispatchHardwareBack,
   registerBackHandler,
+  useWebSingleHistoryGuard,
 } from '@/lib/native/backNavigation';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import { NativeModalDialog } from '@/components/ui/NativeModalDialog';
@@ -253,105 +253,64 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
 
   const activeSheet = sheets.find((s) => s.id === activeId) ?? sheets[0];
 
-  // Hierarchical navigation history stack for Android hardware/gesture back & browser back
-  const navStackRef = useRef<
-    Array<{
-      mobileView: MobileTabView;
-      desktopStage: DesktopStageView;
-      settingsSubPage: SettingsSubPage;
-    }>
-  >([]);
-  const prevNavStateRef = useRef<{
-    mobileView: MobileTabView;
-    desktopStage: DesktopStageView;
-    settingsSubPage: SettingsSubPage;
-  }>({
-    mobileView,
-    desktopStage,
-    settingsSubPage,
-  });
-  const isPoppingNavRef = useRef(false);
-  const historyDepthRef = useRef(0);
-  const handlingPopStateRef = useRef(false);
+  // Deterministic single-direction back hierarchy + root double-back exit guard
+  const [enteredAppearanceFromBinder, setEnteredAppearanceFromBinder] = useState(false);
+  const lastRootBackAtRef = useRef<number>(0);
 
-  useEffect(() => {
-    const prev = prevNavStateRef.current;
-    const unchanged =
-      prev.mobileView === mobileView &&
-      prev.desktopStage === desktopStage &&
-      prev.settingsSubPage === settingsSubPage;
-    if (unchanged) return;
-
-    prevNavStateRef.current = { mobileView, desktopStage, settingsSubPage };
-
-    if (isPoppingNavRef.current) {
-      isPoppingNavRef.current = false;
-      return;
-    }
-
-    const jumpedToMobileRoot = !isDesktopViewport && mobileView === 'binder';
-    const jumpedToDesktopRoot =
-      isDesktopViewport && desktopStage === 'sheet' && settingsSubPage === 'hub';
-
-    if (jumpedToMobileRoot || jumpedToDesktopRoot) {
-      navStackRef.current = [];
-      return;
-    }
-
-    const stack = navStackRef.current;
-    const tail = stack[stack.length - 1];
-    if (
-      !tail ||
-      tail.mobileView !== prev.mobileView ||
-      tail.desktopStage !== prev.desktopStage ||
-      tail.settingsSubPage !== prev.settingsSubPage
-    ) {
-      stack.push(prev);
-      if (stack.length > 24) {
-        stack.shift();
-      }
-    }
-
-    if (typeof window !== 'undefined' && !handlingPopStateRef.current) {
-      const nextDepth = historyDepthRef.current + 1;
-      historyDepthRef.current = nextDepth;
-      try {
-        window.history.pushState({ tsStudioDepth: nextDepth }, '');
-      } catch {
-        // ignore in restricted environments
-      }
-    }
-  }, [desktopStage, isDesktopViewport, mobileView, settingsSubPage]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      if (window.history.state?.tsStudioDepth === undefined) {
-        window.history.replaceState({ ...window.history.state, tsStudioDepth: 0 }, '');
-      }
-    } catch {
-      // ignore
-    }
-
-    const onPopState = (ev: PopStateEvent) => {
-      const nextDepth =
-        typeof ev.state?.tsStudioDepth === 'number' ? ev.state.tsStudioDepth : 0;
-      if (nextDepth < historyDepthRef.current) {
-        historyDepthRef.current = nextDepth;
-        handlingPopStateRef.current = true;
-        try {
-          dispatchHardwareBack();
-        } finally {
-          handlingPopStateRef.current = false;
-        }
-      } else {
-        historyDepthRef.current = nextDepth;
-      }
-    };
-
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+  const openMobileAppearanceFromBinder = useCallback(() => {
+    setEnteredAppearanceFromBinder(true);
+    setSettingsSubPage('appearance');
+    setMobileView('settings');
   }, []);
+
+  const stepBackFromSettingsSubPage = useCallback(() => {
+    if (!isDesktopViewport && enteredAppearanceFromBinder && settingsSubPage === 'appearance') {
+      setEnteredAppearanceFromBinder(false);
+      setSettingsSubPage('hub');
+      setMobileView('binder');
+      return;
+    }
+    setEnteredAppearanceFromBinder(false);
+    setSettingsSubPage('hub');
+  }, [enteredAppearanceFromBinder, isDesktopViewport, settingsSubPage]);
+
+  const stepBackFromMobileSheet = useCallback(() => {
+    if (typeof document !== 'undefined') {
+      (document.activeElement as HTMLElement | null)?.blur?.();
+    }
+    setMobileView('binder');
+  }, []);
+
+  useEffect(() => {
+    if (
+      isDesktopViewport ||
+      mobileView !== 'binder' ||
+      composerOpen ||
+      shareOpen ||
+      confirmDeleteSheetOpen ||
+      updatePromptOpen ||
+      hyperOsWidgetGuideOpen
+    ) {
+      lastRootBackAtRef.current = 0;
+    }
+  }, [
+    composerOpen,
+    confirmDeleteSheetOpen,
+    hyperOsWidgetGuideOpen,
+    isDesktopViewport,
+    mobileView,
+    shareOpen,
+    updatePromptOpen,
+  ]);
+
+  const hasStudioInternalLayer =
+    composerOpen ||
+    shareOpen ||
+    confirmDeleteSheetOpen ||
+    updatePromptOpen ||
+    hyperOsWidgetGuideOpen ||
+    (!isDesktopViewport ? mobileView !== 'binder' : desktopStage !== 'sheet');
+  useWebSingleHistoryGuard(hasStudioInternalLayer);
 
   // Priority 30: Close Smart Ingest Drawer (peeling PII preview / clear confirm first)
   useEffect(() => {
@@ -370,54 +329,54 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     });
   }, [composerOpen, confirmClearComposer, pendingCandidates]);
 
-  // Priority 10: Pop Studio page / settings sub-page navigation stack before allowing app exit
+  // Priority 10: Deterministic page hierarchy step-back & root 2s double-back exit
   useEffect(() => {
-    return registerBackHandler(10, () => {
-      const stack = navStackRef.current;
-      while (stack.length > 0) {
-        const target = stack.pop()!;
-        if (
-          target.mobileView !== mobileView ||
-          target.desktopStage !== desktopStage ||
-          target.settingsSubPage !== settingsSubPage
-        ) {
-          isPoppingNavRef.current = true;
-          setMobileView(target.mobileView);
-          setDesktopStage(target.desktopStage);
-          setSettingsSubPage(target.settingsSubPage);
-          return true;
-        }
-      }
-
+    return registerBackHandler(10, (source) => {
       if (!isDesktopViewport) {
         if (mobileView === 'settings' && settingsSubPage !== 'hub') {
-          isPoppingNavRef.current = true;
-          setSettingsSubPage('hub');
+          stepBackFromSettingsSubPage();
           return true;
         }
         if (mobileView !== 'binder') {
-          isPoppingNavRef.current = true;
+          setEnteredAppearanceFromBinder(false);
+          setSettingsSubPage('hub');
           setMobileView('binder');
-          setSettingsSubPage('hub');
           return true;
         }
-      } else {
-        if (desktopStage === 'settings' && settingsSubPage !== 'hub') {
-          isPoppingNavRef.current = true;
-          setSettingsSubPage('hub');
-          return true;
+        if (source === 'hardware') {
+          const now = Date.now();
+          if (now - lastRootBackAtRef.current > 2000) {
+            lastRootBackAtRef.current = now;
+            setStatusBanner('再按一次返回桌面');
+            return true;
+          }
+          lastRootBackAtRef.current = 0;
+          setStatusBanner(null);
+          return false;
         }
-        if (desktopStage !== 'sheet') {
-          isPoppingNavRef.current = true;
-          setDesktopStage('sheet');
-          setSettingsSubPage('hub');
-          return true;
-        }
+        return false;
+      }
+
+      if (desktopStage === 'settings' && settingsSubPage !== 'hub') {
+        setSettingsSubPage('hub');
+        return true;
+      }
+      if (desktopStage !== 'sheet') {
+        setDesktopStage('sheet');
+        setSettingsSubPage('hub');
+        return true;
       }
 
       return false;
     });
-  }, [desktopStage, isDesktopViewport, mobileView, settingsSubPage]);
+  }, [
+    desktopStage,
+    isDesktopViewport,
+    mobileView,
+    setStatusBanner,
+    settingsSubPage,
+    stepBackFromSettingsSubPage,
+  ]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -1343,7 +1302,10 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           activeSheet={activeSheet}
           mobileView={mobileView}
           settingsSubPage={settingsSubPage}
-          onChangeSettingsSubPage={setSettingsSubPage}
+          onChangeSettingsSubPage={(sub) => {
+            if (sub !== 'appearance') setEnteredAppearanceFromBinder(false);
+            setSettingsSubPage(sub);
+          }}
           tearingAnim={tearingAnim}
           tearResetKey={tearResetKey}
           statusBanner={statusBanner}
@@ -1366,7 +1328,18 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           onOpenShareLink={handleOpenShareLink}
           onDismissAlarm={stopAndDismissAlarm}
           onDismissBanner={() => setStatusBanner(null)}
-          onChangeView={setMobileView}
+          onChangeView={(view) => {
+            if (view !== 'settings') setEnteredAppearanceFromBinder(false);
+            setMobileView(view);
+          }}
+          onOpenAppearanceSettings={openMobileAppearanceFromBinder}
+          onBackFromSheet={stepBackFromMobileSheet}
+          onBackFromSettingsSubPage={stepBackFromSettingsSubPage}
+          settingsSubPageBackLabel={
+            enteredAppearanceFromBinder && settingsSubPage === 'appearance'
+              ? '返回活页夹'
+              : '返回设置'
+          }
           onSelectSheet={(id, openDetail = true) => {
             setActiveId(id);
             if (openDetail) setMobileView('sheet');

@@ -3,6 +3,7 @@ import { QRCodeCanvas } from 'qrcode.react';
 import type { Block, TearSheet } from '@/types/sheet';
 import { sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
 import { parseRelayShareLink } from '@/lib/native/backendOrigin';
+import { useWebSingleHistoryGuard } from '@/lib/native/backNavigation';
 import {
   destroyRelaySheet,
   formatRemainingRelayDuration,
@@ -131,6 +132,16 @@ export function WebSharePortalPage({
   const deskBgInputRef = useRef<HTMLInputElement | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const handledResetKeyRef = useRef(0);
+
+  useWebSingleHistoryGuard(
+    Boolean(
+      shareModalOpen ||
+        qrPreviewLink ||
+        confirmResetOpen ||
+        pendingRevokeItem ||
+        bgModalOpen,
+    ),
+  );
 
   const executeResetBlankDraft = useCallback(() => {
     const fresh = createCleanEmptyDraft();

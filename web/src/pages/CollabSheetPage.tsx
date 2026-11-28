@@ -25,6 +25,7 @@ import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { CustomStampBar } from '@/components/sheet/CustomStampBar';
 import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
 import { getApiBaseUrl, getPublicServerOrigin } from '@/lib/native/backendOrigin';
+import { registerBackHandler } from '@/lib/native/backNavigation';
 import {
   saveImageToAndroidGallery,
   triggerBrowserBlobDownload,
@@ -71,6 +72,14 @@ export function CollabSheetPage({
   const [persona, setPersona] = useState<StationeryPersona>(() => getOrCreatePersona());
   const [editingNick, setEditingNick] = useState(false);
   const [nickDraft, setNickDraft] = useState(persona.nickname);
+
+  useEffect(() => {
+    if (!editingNick) return;
+    return registerBackHandler(45, () => {
+      setEditingNick(false);
+      return true;
+    });
+  }, [editingNick]);
   const [savedCustomStamps, setSavedCustomStamps] = useState<CustomStampPreset[]>(() =>
     loadSavedCustomStamps(),
   );

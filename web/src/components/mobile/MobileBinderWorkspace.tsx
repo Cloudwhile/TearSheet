@@ -12,6 +12,7 @@ import type { ApkUpdateProgressPayload } from '@/lib/native/nativeBridge';
 import type { ActiveAlarmAlert } from '@/lib/reminder/deadlineAlarm';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import { registerBackHandler } from '@/lib/native/backNavigation';
+import { useVisualViewportKeyboard } from '@/hooks/useVisualViewportKeyboard';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import {
   BinderSheetItem,
@@ -69,6 +70,9 @@ interface MobileBinderWorkspaceProps {
   onDismissBanner: () => void;
   onChangeView: (view: MobileTabView) => void;
   onOpenAppearanceSettings?: () => void;
+  onBackFromSheet?: () => void;
+  onBackFromSettingsSubPage?: () => void;
+  settingsSubPageBackLabel?: string;
   onSelectSheet: (id: string, openDetail?: boolean) => void;
   onCreateBlankSheet: () => void;
   onCreatePlainMemoSheet: () => void;
@@ -114,6 +118,10 @@ export function MobileBinderWorkspace({
   onDismissAlarm,
   onDismissBanner,
   onChangeView,
+  onOpenAppearanceSettings,
+  onBackFromSheet,
+  onBackFromSettingsSubPage,
+  settingsSubPageBackLabel,
   onSelectSheet,
   onCreateBlankSheet,
   onCreatePlainMemoSheet,
@@ -134,11 +142,21 @@ export function MobileBinderWorkspace({
   const [binderQuery, setBinderQuery] = useState('');
   const [binderTab, setBinderTab] = useState<BinderFilterTab>('all');
   const [peekingId, setPeekingId] = useState<string | null>(null);
+  const { isKeyboardOpen, hasEditableFocus } = useVisualViewportKeyboard();
+  const hideBottomNav =
+    mobileView === 'sheet' ||
+    (mobileView === 'settings' && settingsSubPage !== 'hub') ||
+    isKeyboardOpen ||
+    hasEditableFocus;
   const visitedViewsRef = useRef<Set<MobileTabView>>(new Set([mobileView]));
   visitedViewsRef.current.add(mobileView);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.scrollTo === 'function' &&
+      !/jsdom/i.test(window.navigator?.userAgent ?? '')
+    ) {
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     }
   }, [mobileView]);
@@ -200,8 +218,9 @@ export function MobileBinderWorkspace({
     return lastBase + SHEET_CASCADE_HEIGHT_PX + extra + 18;
   }, [scatterLayouts, peekIdx]);
 
-  const handleSheetTap = (sheetId: string) => {
-    if (peekingId === sheetId) {
+  const handleSheetTap = (sheetId: string, isFrontMost = false) => {
+    if (peekingId === sheetId || isFrontMost) {
+      setPeekingId(null);
       onSelectSheet(sheetId, true);
       return;
     }
@@ -219,7 +238,11 @@ export function MobileBinderWorkspace({
   };
 
   return (
-    <div className="mx-auto flex min-h-[calc(100dvh-1rem)] w-full min-w-0 max-w-lg flex-col pb-24 lg:hidden">
+    <div
+      className={`mx-auto flex min-h-[calc(100dvh-1rem)] w-full min-w-0 max-w-lg flex-col ${
+        hideBottomNav ? 'pb-6' : 'pb-24'
+      } lg:hidden`}
+    >
       {activeAlarms.map((al) => (
         <Paper
           key={al.alarmKey}
@@ -293,8 +316,12 @@ export function MobileBinderWorkspace({
                 size="icon-sm"
                 seed="m-btn-appearance"
                 onClick={() => {
-                  onChangeSettingsSubPage('appearance');
-                  onChangeView('settings');
+                  if (onOpenAppearanceSettings) {
+                    onOpenAppearanceSettings();
+                  } else {
+                    onChangeSettingsSubPage('appearance');
+                    onChangeView('settings');
+                  }
                 }}
                 title="自定义背景颜色与背景图片"
                 aria-label="自定义背景颜色与背景图片"
@@ -485,7 +512,7 @@ export function MobileBinderWorkspace({
                       variant="cascade"
                       isPeeking={isPeeking}
                       isFrontMost={isFrontMost}
-                      onActivate={() => handleSheetTap(cardSheet.id)}
+                      onActivate={() => handleSheetTap(cardSheet.id, isFrontMost)}
                     />
                   </div>
                 );
@@ -514,6 +541,16 @@ export function MobileBinderWorkspace({
               <p className="font-script text-2xl font-bold text-ink">当前还没有便签</p>
               <p className="text-sm text-ink-soft">新建一张待办清单或随笔备忘录，所有内容自动保存在本机。</p>
               <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="default"
+                  seed="empty-back-binder"
+                  onClick={() => (onBackFromSheet ? onBackFromSheet() : onChangeView('binder'))}
+                >
+                  <Icon name="arrow-left" size={15} />
+                  返回活页夹
+                </Button>
                 <Button
                   type="button"
                   variant="default"
@@ -549,6 +586,18 @@ export function MobileBinderWorkspace({
                 className="flex items-center justify-between gap-2 px-3 pt-2 pb-2.5"
               >
                 <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    seed="detail-back-binder"
+                    onClick={() => (onBackFromSheet ? onBackFromSheet() : onChangeView('binder'))}
+                    aria-label="返回活页夹"
+                    title="返回活页夹"
+                    className="size-9 shrink-0"
+                  >
+                    <Icon name="arrow-left" size={16} />
+                  </Button>
                   <Button
                     type="button"
                     variant={activeSheet.pinnedToWidget ? 'secondary' : 'outline'}
@@ -649,6 +698,8 @@ export function MobileBinderWorkspace({
             subPage={settingsSubPage}
             onChangeSubPage={onChangeSettingsSubPage}
             onBackToWorkspace={() => onChangeView('binder')}
+            onBackFromSubPage={onBackFromSettingsSubPage}
+            subPageBackLabel={settingsSubPageBackLabel}
             sheets={sheets}
             currentSheet={activeSheet}
             onJumpToSheet={(sheetId) => onSelectSheet(sheetId, true)}
@@ -672,7 +723,12 @@ export function MobileBinderWorkspace({
 
       <nav
         aria-label="移动端底部主导航"
-        className="fixed inset-x-0 bottom-0 z-40"
+        inert={hideBottomNav ? true : undefined}
+        className={`fixed inset-x-0 bottom-0 z-40 transition-transform duration-150 ease-out ${
+          hideBottomNav
+            ? 'pointer-events-none translate-y-full opacity-0'
+            : 'translate-y-0 opacity-100'
+        }`}
       >
         <Paper
           stock="paper"
@@ -681,7 +737,7 @@ export function MobileBinderWorkspace({
           shadow="lift"
           tilt={false}
           seed="mobile-pill-nav"
-          className="grid grid-cols-4 items-center gap-1.5 px-3 pt-2.5 pb-[max(0.55rem,env(safe-area-inset-bottom))]"
+          className="grid grid-cols-3 items-center gap-1.5 px-3 pt-2.5 pb-[max(0.55rem,env(safe-area-inset-bottom))]"
         >
           <button
             type="button"
@@ -695,20 +751,6 @@ export function MobileBinderWorkspace({
           >
             <Icon name="folder-open" size={18} />
             <span>活页夹</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onChangeView('sheet')}
-            aria-current={mobileView === 'sheet' ? 'page' : undefined}
-            className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
-              mobileView === 'sheet'
-                ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
-                : 'text-ink-soft hover:text-ink'
-            }`}
-          >
-            <Icon name="file-text" size={18} />
-            <span>写便签</span>
           </button>
 
           <button
