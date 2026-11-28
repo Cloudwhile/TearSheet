@@ -3,7 +3,7 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
-import { useEnsureInkDefs } from "@/lib/ink/react"
+import { useEnsureInkDefs, useInkContext } from "@/lib/ink/react"
 import { stickers } from "@/lib/ink/art/stickers"
 import { memo, stamp } from "@/lib/ink/art-draw"
 import type { StampGen, StickerDef } from "@/lib/ink/art/types"
@@ -43,6 +43,7 @@ function Stamp({
   label?: string
 }) {
   useEnsureInkDefs()
+  const { grain } = useInkContext()
   const preset = name ? ((stickers as Record<string, StickerDef>)[name] as StampGen | undefined) : undefined
   const p = preset && "gen" in preset && preset.gen === "stamp" ? preset : undefined
   const t = text ?? p?.text
@@ -59,6 +60,7 @@ function Stamp({
     dashed: dashed ?? p?.dashed,
     stars: p?.stars,
     wear: p?.wear,
+    grain,
     seed: seed ?? name ?? t,
   }
   const res = memo(`stamp|${t}|${sh}|${JSON.stringify(opts)}`, () => stamp(t, sh, opts))

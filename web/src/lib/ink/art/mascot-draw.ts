@@ -4,6 +4,7 @@ import { clamp } from '@/lib/ink/rng'
 
 export interface MascotDrawOpts {
   tier?: 'lo' | 'hi'
+  grain?: boolean
   idPrefix?: string
   border?: number
   shadow?: boolean

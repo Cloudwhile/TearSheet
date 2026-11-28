@@ -28,6 +28,13 @@ export interface WidgetSyncResult {
   pinRequested?: boolean;
 }
 
+export interface AlarmNotificationActionPayload {
+  hasAction: boolean;
+  action?: 'stop' | 'open' | 'timeout';
+  alarmKey?: string;
+  sheetId?: string;
+}
+
 export interface TearSheetNativePluginContract {
   consumePendingShare(): Promise<IncomingSharePayload>;
   recognizeTextOffline(options: { imageDataUrl: string }): Promise<OfflineOCRResult>;
@@ -42,9 +49,23 @@ export interface TearSheetNativePluginContract {
     fileName?: string;
     title?: string;
   }): Promise<{ shared: boolean }>;
+  ensureNotificationPermission(): Promise<{ granted: boolean }>;
+  startAlarmNotification(options: {
+    alarmKey: string;
+    sheetId: string;
+    title: string;
+    body: string;
+    timeoutMs?: number;
+  }): Promise<{ posted: boolean; notificationsEnabled: boolean }>;
+  stopAlarmNotification(): Promise<{ stopped: boolean }>;
+  consumePendingAlarmAction(): Promise<AlarmNotificationActionPayload>;
   addListener(
     eventName: 'shareIntentReceived',
     listenerFunc: (payload: IncomingSharePayload) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'alarmNotificationAction',
+    listenerFunc: (payload: AlarmNotificationActionPayload) => void,
   ): Promise<{ remove: () => Promise<void> }>;
 }
 
@@ -138,5 +159,59 @@ export async function shareImageNatively(
     return Boolean(res?.shared);
   } catch {
     return false;
+  }
+}
+
+export async function ensureAndroidNotificationPermission(): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) {
+    if (typeof Notification !== 'undefined') {
+      if (Notification.permission === 'granted') return true;
+      if (Notification.permission === 'default') {
+        const p = await Notification.requestPermission();
+        return p === 'granted';
+      }
+    }
+    return false;
+  }
+  try {
+    const res = await TearSheetNative.ensureNotificationPermission();
+    return Boolean(res?.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function startAndroidAlarmNotification(options: {
+  alarmKey: string;
+  sheetId: string;
+  title: string;
+  body: string;
+  timeoutMs?: number;
+}): Promise<boolean> {
+  if (!Capacitor.isNativePlatform()) return false;
+  try {
+    const res = await TearSheetNative.startAlarmNotification(options);
+    return Boolean(res?.posted);
+  } catch {
+    return false;
+  }
+}
+
+export async function stopAndroidAlarmNotification(): Promise<void> {
+  if (!Capacitor.isNativePlatform()) return;
+  try {
+    await TearSheetNative.stopAlarmNotification();
+  } catch {
+    // ignore
+  }
+}
+
+export async function checkPendingAndroidAlarmAction(): Promise<AlarmNotificationActionPayload | null> {
+  if (!Capacitor.isNativePlatform()) return null;
+  try {
+    const res = await TearSheetNative.consumePendingAlarmAction();
+    return res?.hasAction ? res : null;
+  } catch {
+    return null;
   }
 }

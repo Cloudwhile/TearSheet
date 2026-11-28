@@ -186,19 +186,32 @@ export function SheetCanvas({
 
   useEffect(() => {
     if (!editable) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const onSelChange = () => {
-      const sel = window.getSelection();
       const activeEl = document.activeElement;
       const inInput =
         activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
-      if ((!sel || sel.isCollapsed) && !inInput) {
-        setActiveSelection(null);
+      if (inInput) return;
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        setActiveSelection((prev) => (prev === null ? prev : null));
         return;
       }
-      inspectDomSelection();
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        inspectDomSelection();
+      }, 80);
     };
     document.addEventListener('selectionchange', onSelChange);
-    return () => document.removeEventListener('selectionchange', onSelChange);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('selectionchange', onSelChange);
+    };
   }, [editable, inspectDomSelection]);
 
   const handleApplySelectionPatch = (patch: SpanStylePatch, closeAfter = false) => {
@@ -1284,7 +1297,6 @@ export function SheetCanvas({
                   : 'peek'
             }
             size={54}
-            tier="hi"
             seed={`stubby:${sheet.seed}`}
             className="pointer-events-none absolute -top-5 end-5 z-(--ll-z-prop) max-sm:end-3"
           />

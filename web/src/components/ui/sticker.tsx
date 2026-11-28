@@ -3,7 +3,7 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
-import { useEnsureInkDefs } from "@/lib/ink/react"
+import { useEnsureInkDefs, useInkContext } from "@/lib/ink/react"
 import { stickers, type StickerName } from "@/lib/ink/art/stickers"
 import { memo, renderSticker } from "@/lib/ink/art-draw"
 import { hashSeed } from "@/lib/ink/rng"
@@ -34,12 +34,14 @@ function Sticker({
   label?: string
 }) {
   useEnsureInkDefs()
+  const { grain } = useInkContext()
   const def = (stickers as Record<string, StickerDef>)[name]
-  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "")
   if (!def) return null
   const px = Math.max(32, Math.round(size))
   const s = `${seed ?? name}`
-  const res = memo(`sticker|${name}|${px}|${peel}|${border ?? ""}|${s}|${uid}`, () => renderSticker(def, px, s, { peel: peel === false ? undefined : peel, border, idPrefix: `ll-${uid}` }), 120)
+  const cacheKey = `sticker|${name}|${px}|${peel}|${border ?? ""}|${grain ? 1 : 0}|${s}`
+  const idPrefix = `ll-st-${hashSeed(cacheKey).toString(36)}`
+  const res = memo(cacheKey, () => renderSticker(def, px, s, { peel: peel === false ? undefined : peel, border, grain, idPrefix }), 160)
   const tilt = rotate === "auto" ? autoTilt(s) : rotate
   return (
     <svg

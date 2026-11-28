@@ -2,15 +2,16 @@
 
 import * as React from "react"
 
-import type { Knobs } from "@/lib/ink/builder"
+import { setDefaultInkGrain, type Knobs } from "@/lib/ink/builder"
 import type { Tier } from "@/lib/ink/types"
 import type { PaperTileName } from "@/lib/ink/textures"
-import { InkDefs, InkTiles } from "@/lib/ink/react/defs"
+import { InkDefs, InkTiles, setDefaultTilesDisabled } from "@/lib/ink/react/defs"
 import { InkContext, type InkContextValue, type InkScopeProps } from "@/lib/ink/react/hooks"
 import { DEFAULT_KNOBS, resolveKnobs, stableStringify, type Density, type Dir } from "@/lib/ink/recipes"
 
 export interface InkProviderProps {
   tier?: Tier
+  grain?: boolean
   density?: Density
   motion?: "system" | "reduced"
   theme?: string
@@ -43,11 +44,18 @@ const sameKnobs = (a: Knobs, b: Knobs) => a.wobble === b.wobble && a.misreg === 
 
 const ATTRS = ["data-theme", "data-density", "data-motion", "dir"]
 
-export function InkProvider({ tier = "lo", density: densityProp, motion = "system", theme, dir: dirProp, knobs: knobsProp, textures = false, defs = true, patterns, children }: InkProviderProps) {
+export function InkProvider({ tier = "lo", grain = true, density: densityProp, motion = "system", theme, dir: dirProp, knobs: knobsProp, textures = false, defs = true, patterns, children }: InkProviderProps) {
+  setDefaultInkGrain(grain)
+  setDefaultTilesDisabled(!textures && !grain)
   const ref = React.useRef<HTMLDivElement>(null)
   const [css, setCss] = React.useState<Knobs>(DEFAULT_KNOBS)
   const [inheritedDensity, setInheritedDensity] = React.useState<Density>("comfortable")
   const [inheritedDir, setInheritedDir] = React.useState<Dir>("ltr")
+
+  React.useLayoutEffect(() => {
+    setDefaultInkGrain(grain)
+    setDefaultTilesDisabled(!textures && !grain)
+  }, [grain, textures])
 
   React.useLayoutEffect(() => {
     const el = ref.current
@@ -83,12 +91,12 @@ export function InkProvider({ tier = "lo", density: densityProp, motion = "syste
     () => resolveKnobs(knobsProp ? { ...css, ...knobsProp } : css, density),
     [css, density, knobsPropKey],
   )
-  const value = React.useMemo<InkContextValue>(() => ({ tier, density, dir, motion, knobs, hasProvider: true, scope }), [tier, density, dir, motion, knobs, scope])
+  const value = React.useMemo<InkContextValue>(() => ({ tier, grain, density, dir, motion, knobs, hasProvider: true, scope }), [tier, grain, density, dir, motion, knobs, scope])
 
   return (
     <InkContext.Provider value={value}>
       <div ref={ref} data-ll-scope="" data-density={densityProp} data-motion={motion === "reduced" ? "reduced" : undefined} data-theme={theme} style={wrapperStyle}>
-        {defs ? <InkDefs patterns={patterns} /> : null}
+        {defs && grain ? <InkDefs patterns={patterns} /> : null}
         {textures ? <InkTiles tiles={textures} /> : null}
         {children}
       </div>

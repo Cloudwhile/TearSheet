@@ -101,36 +101,38 @@ dialog::backdrop {
   contain: layout style;
 }
 
-.SwipeableList-item.is-initialized .SwipeableList-track {
-  display: grid;
-  grid-template-columns: 100% 100% 100%;
-  overflow: scroll clip;
-  overscroll-behavior-x: none;
-  scrollbar-width: none;
-  scroll-snap-type: x mandatory;
-}
-
-.SwipeableList-item.is-initialized .SwipeableList-track::-webkit-scrollbar {
-  display: none;
-}
-
-.SwipeableList-item.is-initialized .SwipeableList-track::before,
-.SwipeableList-item.is-initialized .SwipeableList-track::after {
-  content: '';
-  scroll-snap-align: start;
-  background-color: color-mix(in srgb, var(--ll-red) 16%, transparent);
-  border-radius: 3px;
+.SwipeableList-track {
+  position: relative;
+  touch-action: pan-y;
 }
 
 .SwipeableList-content {
   position: relative;
   z-index: 2;
-  scroll-snap-align: start;
   background-color: transparent;
+  will-change: auto;
 }
 
-.SwipeableList-item.is-initialized .SwipeableList-content {
-  scroll-initial-target: nearest;
+.ts-tab-panel[data-inactive='true'] {
+  display: none;
+}
+
+@supports (content-visibility: hidden) {
+  .ts-tab-panel[data-inactive='true'] {
+    display: block;
+    content-visibility: hidden;
+  }
+}
+
+.ts-deferred-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
+
+@supports not (content-visibility: auto) {
+  .ts-deferred-section {
+    contain: layout style paint;
+  }
 }
 
 @keyframes ts-tear-from-top {
@@ -178,18 +180,8 @@ dialog::backdrop {
   inset-inline: 0.35rem;
   top: 0;
   transform-origin: center top;
-  will-change: transform, filter;
-  transition:
-    transform 0.52s var(--ts-spring),
-    filter 0.4s var(--ts-spring);
-}
-
-.ts-cascade-card[data-stacked='true'] {
-  filter: drop-shadow(0 -2px 3.5px rgb(58 44 30 / 0.14));
-}
-
-.ts-cascade-card[data-peeking='true'] {
-  filter: drop-shadow(0 -4px 8px rgb(58 44 30 / 0.16)) drop-shadow(0 12px 18px rgb(58 44 30 / 0.18));
+  contain: layout style;
+  transition: transform 0.38s var(--ts-spring);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -49,7 +49,7 @@ const DROP: Record<DropKind, readonly (readonly [number, number, number])[]> = {
   prop: [[1, 0.8, 0.3], [3, 2.4, 0.16]],
 }
 export function dropShadow(kind: DropKind = 'sheet', lift = 1): string {
-  if (lift === 1 && (kind === 'sheet' || kind === 'sticker')) return `var(--ll-drop-${kind})`
+  if (lift === 1) return `var(--ll-drop-${kind})`
   return DROP[kind].map(([dy, blur, a]) => `drop-shadow(0 ${px(dy * lift)} ${px(blur * lift)} ${umber(Math.min(0.5, a))})`).join(' ')
 }
 

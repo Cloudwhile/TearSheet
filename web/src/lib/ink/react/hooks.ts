@@ -22,6 +22,7 @@ const NO_SCOPE: InkScopeProps = {}
 
 export interface InkContextValue {
   tier: Tier
+  grain: boolean
   density: Density
   dir: Dir
   motion: "system" | "reduced"
@@ -32,6 +33,7 @@ export interface InkContextValue {
 
 export const DEFAULT_INK_CONTEXT: InkContextValue = {
   tier: "lo",
+  grain: true,
   density: "comfortable",
   dir: "ltr",
   motion: "system",
@@ -206,12 +208,12 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
         }
       }
       if (lazyDecl.includes("focus") && el.contains(el.ownerDocument.activeElement) && focusVisible(el.ownerDocument.activeElement)) want("focus")
-      if (!ctx.hasProvider) ensureInkDefs()
+      if (!ctx.hasProvider && ctx.grain) ensureInkDefs()
       return () => {
         for (const c of cleanups) c()
       }
     },
-    [boxRef, lazyDecl, want, ctx.hasProvider, ctx.dir],
+    [boxRef, lazyDecl, want, ctx.hasProvider, ctx.grain, ctx.dir],
   )
 
   const eager: readonly InkLayerName[] =
@@ -222,11 +224,11 @@ export function useInkCore<P>(o: UseInkOptions<P>): UseInkCore {
     () =>
       box
         ? inkFrame(recipe, {
-            box, params: o.params, seed, tier, density: ctx.density, dir, knobs: ctx.knobs, pad: o.pad, paramsKey,
+            box, params: o.params, seed, tier, grain: ctx.grain, density: ctx.density, dir, knobs: ctx.knobs, pad: o.pad, paramsKey,
             lazy: lazyKey ? (lazyKey.split(",") as InkLayerName[]) : undefined,
           })
         : null,
-    [recipe, box, seed, tier, ctx.density, dir, ctx.knobs, o.pad, paramsKey, lazyKey],
+    [recipe, box, seed, tier, ctx.grain, ctx.density, dir, ctx.knobs, o.pad, paramsKey, lazyKey],
   )
   const still = o.still ?? (ctx.density === "calm" || ctx.motion === "reduced")
   const hostProps: InkHostProps = frame ? { "data-ink-host": "", "data-ink-ready": "" } : { "data-ink-host": "" }

@@ -7,6 +7,16 @@ import { pen as resolvePen } from '@/lib/ink/pens'
 
 export const GRAINS: readonly GrainKind[] = ['felt', 'marker', 'graphite', 'waxy', 'stamp']
 
+let defaultInkGrain = true
+
+export function setDefaultInkGrain(enabled: boolean): void {
+  defaultInkGrain = enabled
+}
+
+export function getDefaultInkGrain(): boolean {
+  return defaultInkGrain
+}
+
 export const MASK_VARIANTS = 6
 
 export function maskId(grain: GrainKind, variant: number): string {
@@ -31,6 +41,7 @@ export interface Knobs {
 export interface InkOptions {
   tier?: Tier
   grain?: boolean
+  blend?: boolean
   calm?: boolean
   knobs?: Partial<Knobs>
 }
@@ -99,6 +110,7 @@ export class Ink {
   readonly seed: number
   readonly tier: Tier
   readonly grain: boolean
+  readonly blend: boolean
   readonly calm: boolean
   readonly knobs: Knobs
   readonly variant: number
@@ -115,7 +127,8 @@ export class Ink {
     this.seed = this.rng.seed
     this.calm = opts.calm ?? false
     this.tier = this.calm ? 'lo' : (opts.tier ?? 'lo')
-    this.grain = opts.grain ?? true
+    this.grain = opts.grain ?? defaultInkGrain
+    this.blend = opts.blend ?? this.grain
     this.knobs = { wobble: 1, misreg: 1, bleed: 1, width: 1, ...opts.knobs }
     if (this.calm) {
       this.knobs.wobble *= 0.3
@@ -313,7 +326,7 @@ export class Ink {
       if (!items || !items.length) continue
       const kids = this.itemNodes(items)
       const grain = this.grain ? GRAIN_OF[mat] : undefined
-      const blend = BLENDED.has(mat)
+      const blend = this.blend && BLENDED.has(mat)
       if (!grain && !blend) out.push(...kids)
       else out.push({ t: 'mat', grain, blend, kids })
     }

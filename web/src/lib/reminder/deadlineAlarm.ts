@@ -5,7 +5,12 @@
  * - Uses Web Audio API harmonic bell synthesis (100% offline, zero external audio assets) +
  *   Android/Web vibration + System Notification (when granted).
  */
+import { Capacitor } from '@capacitor/core';
 import type { ReminderSettings, TearSheet } from '@/types/sheet';
+import {
+  startAndroidAlarmNotification,
+  stopAndroidAlarmNotification,
+} from '@/lib/native/nativeBridge';
 
 const REMINDER_SETTINGS_KEY = 'tearsheet_reminder_settings_v1';
 const FIRED_ALARMS_KEY = 'tearsheet_fired_alarms_v1';
@@ -66,6 +71,8 @@ export const ALARM_RING_TIMEOUT_MS = 60_000;
 let sharedAudioCtx: AudioContext | null = null;
 let activeLoopInterval: ReturnType<typeof setInterval> | null = null;
 let activeLoopTimeout: ReturnType<typeof setTimeout> | null = null;
+let activeNativeAlarm = false;
+let activeWebNotification: Notification | null = null;
 
 export function unlockAlarmAudio(): void {
   if (typeof window === 'undefined') return;
@@ -133,11 +140,51 @@ export function playDeskBellChime(): void {
 export function startAlarmRingLoop(options?: {
   intervalMs?: number;
   timeoutMs?: number;
+  alarmKey?: string;
+  sheetId?: string;
+  notificationTitle?: string;
+  notificationBody?: string;
   onTimeout?: () => void;
 }): void {
   stopAlarmRingLoop();
   const intervalMs = options?.intervalMs ?? ALARM_RING_INTERVAL_MS;
   const timeoutMs = options?.timeoutMs ?? ALARM_RING_TIMEOUT_MS;
+  const notifTitle = options?.notificationTitle ?? '落纸 · 到期闹铃响铃中';
+  const notifBody = options?.notificationBody ?? '您有一条便签待办即将截止';
+
+  // On Android native, delegate both the Ongoing System Notification and synchronized chime loop
+  // to AlarmRingManager so the user always sees the source of the sound in the notification shade.
+  if (Capacitor.isNativePlatform()) {
+    activeNativeAlarm = true;
+    void startAndroidAlarmNotification({
+      alarmKey: options?.alarmKey ?? '',
+      sheetId: options?.sheetId ?? '',
+      title: notifTitle,
+      body: notifBody,
+      timeoutMs,
+    });
+    activeLoopTimeout = setTimeout(() => {
+      activeLoopTimeout = null;
+      activeNativeAlarm = false;
+      options?.onTimeout?.();
+    }, timeoutMs + 250);
+    return;
+  }
+
+  if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+    try {
+      activeWebNotification = new Notification(notifTitle, {
+        body: notifBody,
+        tag: 'tearsheet-deadline-alarm',
+      });
+      activeWebNotification.onclick = () => {
+        window.focus();
+        stopAlarmRingLoop();
+      };
+    } catch {
+      // ignore web notification error
+    }
+  }
 
   playDeskBellChime();
   activeLoopInterval = setInterval(() => {
@@ -151,7 +198,7 @@ export function startAlarmRingLoop(options?: {
 }
 
 /**
- * Stops any active looping alarm chime and cancels device vibration immediately.
+ * Stops any active looping alarm chime, cancels vibration, and clears the ringing notification.
  */
 export function stopAlarmRingLoop(): void {
   if (activeLoopInterval !== null) {
@@ -161,6 +208,18 @@ export function stopAlarmRingLoop(): void {
   if (activeLoopTimeout !== null) {
     clearTimeout(activeLoopTimeout);
     activeLoopTimeout = null;
+  }
+  if (activeNativeAlarm || Capacitor.isNativePlatform()) {
+    activeNativeAlarm = false;
+    void stopAndroidAlarmNotification();
+  }
+  if (activeWebNotification) {
+    try {
+      activeWebNotification.close();
+    } catch {
+      // ignore
+    }
+    activeWebNotification = null;
   }
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
@@ -172,7 +231,7 @@ export function stopAlarmRingLoop(): void {
 }
 
 export function isAlarmRingLoopActive(): boolean {
-  return activeLoopInterval !== null;
+  return activeLoopInterval !== null || activeNativeAlarm;
 }
 
 export function scanDueAlarms(

@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { Block } from '@/types/sheet';
 import { spanCharLength } from '@/lib/ink/spanRangeStyler';
 import { HandCheckbox, InlineSpanView, RubberStamp } from '@/components/ink/PaperPrimitives';
@@ -8,10 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
 import { Paper } from '@/components/ui/paper';
 
-const needsScrollWorkaround =
-  typeof CSS !== 'undefined' && typeof CSS.supports === 'function'
-    ? !CSS.supports('scroll-initial-target', 'nearest')
-    : true;
+const SWIPE_DELETE_THRESHOLD_PX = -88;
+const SWIPE_MAX_OFFSET_PX = -132;
 
 interface SwipeableTodoRowProps {
   block: Block;
@@ -43,7 +41,6 @@ interface SwipeableTodoRowProps {
 
 export function SwipeableTodoRow({
   block,
-  blockIndex,
   seed,
   editable,
   canPeekRedacted,
@@ -62,15 +59,19 @@ export function SwipeableTodoRow({
   onEditPlainText,
   onInputTextSelect,
 }: SwipeableTodoRowProps) {
-  const itemRef = useRef<HTMLLIElement | null>(null);
-  const trackRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressOriginRef = useRef<{ pointerId: number; x: number; y: number } | null>(null);
+  const swipeStateRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    axis: 'h' | 'v' | null;
+  } | null>(null);
 
   const [trayOpen, setTrayOpen] = useState(false);
   const [editingText, setEditingText] = useState(false);
   const [draftText, setDraftText] = useState('');
+  const [swipeDx, setSwipeDx] = useState(0);
 
   const plainSummary = (block.spans ?? [])
     .map((s) => (s.kind === 'redacted' || s.masked ? '[隐私胶带]' : s.text ?? ''))
@@ -78,75 +79,12 @@ export function SwipeableTodoRow({
 
   const anyDraggingRef = useRef(anyDragging);
   anyDraggingRef.current = anyDragging;
-  const userHorizSwipeRef = useRef(false);
-  const swipeGestureOriginRef = useRef<{ x: number; y: number } | null>(null);
 
-  // Synchronously restore `track.scrollLeft = track.clientWidth` whenever React reorders `<li>` in DOM (`blockIndex` changes)!
-  useLayoutEffect(() => {
-    const item = itemRef.current;
-    const track = trackRef.current;
-    if (!item || !track || item.classList.contains('is-removing')) return;
-    userHorizSwipeRef.current = false;
-    if (track.clientWidth > 0 && Math.abs(track.scrollLeft - track.clientWidth) > 2) {
-      track.scrollLeft = track.clientWidth;
-    }
-  }, [blockIndex, isDragging, anyDragging]);
-
-  // Setup CSS Scroll-Snap swipe-to-remove in owner editable mode
   useEffect(() => {
-    if (!editable || !onDelete) return;
-    const item = itemRef.current;
-    const track = trackRef.current;
-    const content = contentRef.current;
-    if (!item || !track || !content || typeof IntersectionObserver === 'undefined') return;
-
-    item.classList.add('is-initialized');
-    if (track.clientWidth > 0) {
-      track.scrollLeft = track.clientWidth;
+    if (anyDragging && swipeDx !== 0) {
+      setSwipeDx(0);
     }
-
-    let resizeObs: ResizeObserver | null = null;
-    if (needsScrollWorkaround && typeof ResizeObserver !== 'undefined') {
-      resizeObs = new ResizeObserver(() => {
-        if (!item.classList.contains('is-removing') && track.clientWidth > 0) {
-          track.scrollLeft = track.clientWidth;
-        }
-      });
-      resizeObs.observe(track);
-    }
-
-    let committed = false;
-    const io = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[entries.length - 1];
-        if (!entry || committed) return;
-        // Guard: NEVER commit delete during vertical drag-reorder or if DOM move reset scrollLeft without a horizontal swipe!
-        if (anyDraggingRef.current || !userHorizSwipeRef.current) {
-          if (track.clientWidth > 0 && !userHorizSwipeRef.current) {
-            track.scrollLeft = track.clientWidth;
-          }
-          return;
-        }
-        if (entry.intersectionRatio < 0.22 && entry.rootBounds && entry.rootBounds.width > 40) {
-          committed = true;
-          item.classList.add('is-removing');
-          resizeObs?.disconnect();
-          io.disconnect();
-          onDelete();
-        }
-      },
-      {
-        root: track,
-        threshold: [0.22, 0.8],
-      },
-    );
-    io.observe(content);
-
-    return () => {
-      resizeObs?.disconnect();
-      io.disconnect();
-    };
-  }, [editable, onDelete]);
+  }, [anyDragging, swipeDx]);
 
   const cancelLongPress = () => {
     if (longPressTimerRef.current) {
@@ -157,6 +95,55 @@ export function SwipeableTodoRow({
   };
 
   useEffect(() => cancelLongPress, []);
+
+  const handleTrackPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!editable || !onDelete || editingText || anyDraggingRef.current) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, textarea, [data-selection-tooltip]')) return;
+    swipeStateRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      axis: null,
+    };
+  };
+
+  const handleTrackPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = swipeStateRef.current;
+    if (!st || st.pointerId !== e.pointerId || anyDraggingRef.current) return;
+    const dx = e.clientX - st.startX;
+    const dy = e.clientY - st.startY;
+    if (st.axis === null) {
+      if (Math.abs(dy) > 12 && Math.abs(dy) >= Math.abs(dx)) {
+        st.axis = 'v';
+        return;
+      }
+      if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+        st.axis = 'h';
+        cancelLongPress();
+      } else {
+        return;
+      }
+    }
+    if (st.axis === 'h') {
+      const clamped = Math.max(SWIPE_MAX_OFFSET_PX, Math.min(0, Math.round(dx)));
+      setSwipeDx(clamped);
+    }
+  };
+
+  const finishTrackSwipe = (e: React.PointerEvent<HTMLDivElement>, cancelled = false) => {
+    const st = swipeStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    swipeStateRef.current = null;
+    if (!cancelled && st.axis === 'h' && swipeDx <= SWIPE_DELETE_THRESHOLD_PX && onDelete) {
+      setSwipeDx(0);
+      onDelete();
+      return;
+    }
+    if (swipeDx !== 0) {
+      setSwipeDx(0);
+    }
+  };
 
   const handleRowPointerDown = (e: React.PointerEvent<HTMLDivElement>, immediate = false) => {
     if (!editable || !onStartDragReorder || editingText) return;
@@ -229,7 +216,6 @@ export function SwipeableTodoRow({
 
   return (
     <li
-      ref={itemRef}
       data-todo-row-id={block.id}
       style={
         isDragging
@@ -246,29 +232,34 @@ export function SwipeableTodoRow({
       )}
 
       <div
-        ref={trackRef}
-        onPointerDown={(e) => {
-          swipeGestureOriginRef.current = { x: e.clientX, y: e.clientY };
-          userHorizSwipeRef.current = false;
-        }}
-        onPointerMove={(e) => {
-          const orig = swipeGestureOriginRef.current;
-          if (!orig || anyDraggingRef.current) return;
-          const dx = Math.abs(e.clientX - orig.x);
-          const dy = Math.abs(e.clientY - orig.y);
-          if (dx > 22 && dx > dy * 1.4) {
-            userHorizSwipeRef.current = true;
-          }
-        }}
-        className="SwipeableList-track"
+        onPointerDown={handleTrackPointerDown}
+        onPointerMove={handleTrackPointerMove}
+        onPointerUp={(e) => finishTrackSwipe(e, false)}
+        onPointerCancel={(e) => finishTrackSwipe(e, true)}
+        className="SwipeableList-track overflow-x-clip"
       >
+        {swipeDx < -12 && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-1 end-0 flex items-center rounded-xs bg-red/14 px-2.5 font-hand text-xs font-bold text-red"
+          >
+            {swipeDx <= SWIPE_DELETE_THRESHOLD_PX ? '松手删除' : '左滑删除'}
+          </div>
+        )}
+
         <div
-          ref={contentRef}
           onPointerDown={(e) => handleRowPointerDown(e, false)}
           onPointerMove={handleRowPointerMove}
           onPointerUp={cancelLongPress}
           onPointerCancel={cancelLongPress}
-          className="SwipeableList-content flex flex-col gap-1 py-1 pr-0.5"
+          style={
+            swipeDx !== 0
+              ? { transform: `translate3d(${swipeDx}px, 0, 0)` }
+              : undefined
+          }
+          className={`SwipeableList-content flex flex-col gap-1 py-1 pr-0.5 ${
+            swipeDx === 0 ? 'transition-transform duration-150 ease-out' : ''
+          }`}
         >
           <div className="flex items-start gap-1">
             {/* Subtle Long-Press / Drag Grip Handle */}

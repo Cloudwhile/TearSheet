@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AIConfig,
   Block,
@@ -115,6 +115,8 @@ export function MobileBinderWorkspace({
   const [binderQuery, setBinderQuery] = useState('');
   const [binderTab, setBinderTab] = useState<BinderFilterTab>('all');
   const [peekingId, setPeekingId] = useState<string | null>(null);
+  const visitedViewsRef = useRef<Set<MobileTabView>>(new Set([mobileView]));
+  visitedViewsRef.current.add(mobileView);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -254,8 +256,12 @@ export function MobileBinderWorkspace({
         </Paper>
       )}
 
-      {mobileView === 'binder' && (
-        <div className="flex flex-1 flex-col gap-3">
+      {visitedViewsRef.current.has('binder') && (
+        <div
+          data-inactive={mobileView !== 'binder' ? 'true' : undefined}
+          inert={mobileView !== 'binder' ? true : undefined}
+          className="ts-tab-panel flex flex-1 flex-col gap-3"
+        >
           <Paper
             as="header"
             stock="paper"
@@ -457,8 +463,12 @@ export function MobileBinderWorkspace({
         </div>
       )}
 
-      {mobileView === 'sheet' && (
-        <div className="flex min-w-0 flex-1 flex-col gap-2.5">
+      {visitedViewsRef.current.has('sheet') && (
+        <div
+          data-inactive={mobileView !== 'sheet' ? 'true' : undefined}
+          inert={mobileView !== 'sheet' ? true : undefined}
+          className="ts-tab-panel flex min-w-0 flex-1 flex-col gap-2.5"
+        >
           <Paper
             as="header"
             stock="paper"
@@ -525,24 +535,30 @@ export function MobileBinderWorkspace({
         </div>
       )}
 
-      {mobileView === 'settings' && (
-        <SettingsWorkspace
-          subPage={settingsSubPage}
-          onChangeSubPage={onChangeSettingsSubPage}
-          onBackToWorkspace={() => onChangeView('binder')}
-          sheets={sheets}
-          currentSheet={activeSheet}
-          onJumpToSheet={(sheetId) => onSelectSheet(sheetId, true)}
-          aiConfig={aiConfig}
-          customWords={customWords}
-          reminderSettings={reminderSettings}
-          lastAudit={lastAudit}
-          onSaveReminder={onSaveReminder}
-          onSaveAIConfig={onSaveAIConfig}
-          onSaveCustomWords={onSaveCustomWords}
-          onResetDemoSheets={onResetDemoSheets}
-          onOpenShareLink={onOpenShareLink}
-        />
+      {visitedViewsRef.current.has('settings') && (
+        <div
+          data-inactive={mobileView !== 'settings' ? 'true' : undefined}
+          inert={mobileView !== 'settings' ? true : undefined}
+          className="ts-tab-panel"
+        >
+          <SettingsWorkspace
+            subPage={settingsSubPage}
+            onChangeSubPage={onChangeSettingsSubPage}
+            onBackToWorkspace={() => onChangeView('binder')}
+            sheets={sheets}
+            currentSheet={activeSheet}
+            onJumpToSheet={(sheetId) => onSelectSheet(sheetId, true)}
+            aiConfig={aiConfig}
+            customWords={customWords}
+            reminderSettings={reminderSettings}
+            lastAudit={lastAudit}
+            onSaveReminder={onSaveReminder}
+            onSaveAIConfig={onSaveAIConfig}
+            onSaveCustomWords={onSaveCustomWords}
+            onResetDemoSheets={onResetDemoSheets}
+            onOpenShareLink={onOpenShareLink}
+          />
+        </div>
       )}
 
       <nav

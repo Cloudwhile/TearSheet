@@ -1,7 +1,18 @@
 import React, { useEffect, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { InkProvider } from '@/lib/ink/react';
 import { StudioPage } from '@/pages/StudioPage';
 import { CollabSheetPage } from '@/pages/CollabSheetPage';
+
+const MOBILE_PERF_QUERY = '(pointer: coarse), (max-width: 1023px)';
+
+function detectMobilePerfMode(): boolean {
+  if (Capacitor.isNativePlatform()) return true;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia(MOBILE_PERF_QUERY).matches;
+}
 
 function parseCollabShortId(pathname: string): string | null {
   const match = pathname.match(/^\/s\/([a-zA-Z0-9_-]{4,40})\/?$/);
@@ -11,6 +22,7 @@ function parseCollabShortId(pathname: string): string | null {
 export function App() {
   const [pathname, setPathname] = useState(() => window.location.pathname);
   const [inAppShortId, setInAppShortId] = useState<string | null>(null);
+  const [mobilePerf, setMobilePerf] = useState<boolean>(detectMobilePerfMode);
 
   useEffect(() => {
     const onPopState = () => setPathname(window.location.pathname);
@@ -18,13 +30,25 @@ export function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
+  useEffect(() => {
+    if (Capacitor.isNativePlatform() || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(MOBILE_PERF_QUERY);
+    const onChange = () => setMobilePerf(mql.matches);
+    mql.addEventListener('change', onChange);
+    return () => mql.removeEventListener('change', onChange);
+  }, []);
+
   const routeShortId = parseCollabShortId(pathname);
   const activeShortId = inAppShortId ?? routeShortId;
 
   return (
     <InkProvider
-      tier="hi"
-      textures={['fibre', 'relief', 'cloud', 'slip', 'kraft', 'linen']}
+      tier={mobilePerf ? 'lo' : 'hi'}
+      grain={!mobilePerf}
+      defs={!mobilePerf}
+      textures={mobilePerf ? false : ['fibre', 'relief', 'cloud', 'slip', 'kraft', 'linen']}
     >
       {activeShortId ? (
         <CollabSheetPage

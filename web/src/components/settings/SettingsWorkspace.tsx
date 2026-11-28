@@ -10,6 +10,10 @@ import {
   formatDeadlineBadge,
   playDeskBellChime,
 } from '@/lib/reminder/deadlineAlarm';
+import {
+  ensureAndroidNotificationPermission,
+  startAndroidAlarmNotification,
+} from '@/lib/native/nativeBridge';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
 import {
   getConfiguredServerOrigin,
@@ -766,13 +770,20 @@ export function SettingsWorkspace({
                   size="sm"
                   seed="preview-bell-chime"
                   onClick={() => {
-                    playDeskBellChime();
-                    if (
-                      typeof Notification !== 'undefined' &&
-                      Notification.permission === 'default'
-                    ) {
-                      void Notification.requestPermission();
-                    }
+                    void (async () => {
+                      await ensureAndroidNotificationPermission();
+                      if (Capacitor.isNativePlatform()) {
+                        await startAndroidAlarmNotification({
+                          alarmKey: 'preview-test',
+                          sheetId: currentSheet.id,
+                          title: '落纸 · 到期闹铃试听中',
+                          body: `示例提醒：「${currentSheet.title}」即将截止（可在通知栏直接点停止响铃）`,
+                          timeoutMs: 8000,
+                        });
+                      } else {
+                        playDeskBellChime();
+                      }
+                    })();
                   }}
                 >
                   <Icon name="volume-2" size={15} />
@@ -1493,7 +1504,7 @@ export function SettingsWorkspace({
             stack={1}
             tilt={-0.12}
             seed="sheet-settings-about-oss"
-            className="min-h-0 max-w-none space-y-3 px-5 pt-3.5 pb-6 text-sm leading-6"
+            className="ts-deferred-section min-h-0 max-w-none space-y-3 px-5 pt-3.5 pb-6 text-sm leading-6"
           >
             <IndexCardHeader className="h-auto pb-1">
               <IndexCardTitle id={ossSectionId} className="flex items-center gap-2 text-[1.5rem]">

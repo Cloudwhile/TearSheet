@@ -3,7 +3,7 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
-import { useEnsureInkDefs, useIconSize } from "@/lib/ink/react"
+import { useEnsureInkDefs, useIconSize, useInkContext } from "@/lib/ink/react"
 import { icons, resolveIconName, type IconName } from "@/lib/ink/art/icons"
 import { drawSkeleton, memo } from "@/lib/ink/art-draw"
 import type { ArtAccent, ArtDef } from "@/lib/ink/art/types"
@@ -52,6 +52,7 @@ function Icon({
   weight?: number
 }) {
   useEnsureInkDefs()
+  const { grain } = useInkContext()
   const contextSize = useIconSize()
   const id = resolveIconName(name)
   const known = (icons as Record<string, ArtDef>)[id]
@@ -59,8 +60,8 @@ function Icon({
   const explicit = size ?? sizeFromClass(className) ?? contextSize
   const px = Math.max(8, Math.round(explicit ?? 16))
   const k = weight ?? (tone === "ui" && px <= UI_WEIGHT_MAX_PX ? UI_WEIGHT : 1)
-  const res = memo(`icon|${id}|${px}|${tone}|${accent ?? ""}|${seed ?? ""}|${k}`, () =>
-    drawSkeleton(def, px, seed ?? id, { tone, accent, kind: "icon", ...(k === 1 ? {} : { nib: iconNib(def, px) * k }) })
+  const res = memo(`icon|${id}|${px}|${tone}|${accent ?? ""}|${seed ?? ""}|${k}|${grain ? 1 : 0}`, () =>
+    drawSkeleton(def, px, seed ?? id, { tone, accent, grain, kind: "icon", ...(k === 1 ? {} : { nib: iconNib(def, px) * k }) })
   )
   const axis = flip === true ? "x" : flip
   return (

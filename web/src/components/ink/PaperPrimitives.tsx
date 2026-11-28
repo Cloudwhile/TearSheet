@@ -325,7 +325,6 @@ export function StickerDecoration({
       <Mascot
         pose={mapped.pose}
         size={size}
-        tier="hi"
         seed={`mascot:${seed}:${name}`}
         className={className}
       />

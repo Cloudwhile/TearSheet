@@ -2,8 +2,14 @@
 
 import * as React from "react"
 
-import { GRAINS } from "@/lib/ink/builder"
+import { GRAINS, getDefaultInkGrain } from "@/lib/ink/builder"
 import { PAPER_TILES, inkDefsSvg, svgMaskDefs, svgPatternDefs, textureCssVars, type GrainMaskKind, type PaperTileName } from "@/lib/ink/textures"
+
+let defaultTilesDisabled = false
+
+export function setDefaultTilesDisabled(disabled: boolean): void {
+  defaultTilesDisabled = disabled
+}
 
 export function InkDefs({
   kinds = GRAINS,
@@ -38,6 +44,7 @@ export function InkDefs({
 }
 
 export function InkTiles({ tiles }: { tiles: readonly PaperTileName[] | true }) {
+  if (defaultTilesDisabled) return null
   const names = tiles === true ? (Object.keys(PAPER_TILES) as PaperTileName[]) : tiles
   return (
     <>
@@ -93,6 +100,7 @@ export function ensureInkFonts(): void {
 
 export function ensureInkDefs(): void {
   ensureInkFonts()
+  if (!getDefaultInkGrain()) return
   if (typeof document === "undefined" || instances.size > 0) return
   if (document.querySelector("[data-ll-defs]") || document.getElementById("ll-felt-0")) return
   const holder = document.createElement("div")

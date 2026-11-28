@@ -1,5 +1,6 @@
 package app.tearsheet.memo.plugins;
 
+import android.Manifest;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.ContentResolver;
@@ -13,10 +14,13 @@ import android.util.Base64;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -31,8 +35,10 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
 
+import app.tearsheet.memo.alarm.AlarmRingManager;
 import app.tearsheet.memo.widget.TearSheetWidgetProvider;
 import app.tearsheet.memo.widget.WidgetSheetStore;
 
@@ -40,12 +46,22 @@ import app.tearsheet.memo.widget.WidgetSheetStore;
  * TearSheet Custom Native Plugin:
  * 1) Android System Share Intent (`ACTION_SEND` text & image) silent ingestion;
  * 2) Bundled GMS-free Offline Chinese ML Kit Text Recognition (`com.google.mlkit:text-recognition-chinese`);
- * 3) Bidirectional Home-Screen AppWidget state bridge (`WidgetSheetStore`).
+ * 3) Bidirectional Home-Screen AppWidget state bridge (`WidgetSheetStore`);
+ * 4) Android Heads-Up Ongoing Alarm Notification & synchronized chime control (`AlarmRingManager`).
  */
-@CapacitorPlugin(name = "TearSheetNative")
+@CapacitorPlugin(
+    name = "TearSheetNative",
+    permissions = {
+        @Permission(
+            strings = { Manifest.permission.POST_NOTIFICATIONS },
+            alias = "notifications"
+        )
+    }
+)
 public class TearSheetNativePlugin extends Plugin {
 
     private static volatile JSObject pendingSharePayload = null;
+    private static volatile JSObject pendingAlarmAction = null;
     private static volatile TearSheetNativePlugin activeInstance = null;
 
     @Override
@@ -303,5 +319,92 @@ public class TearSheetNativePlugin extends Plugin {
         } catch (Exception e) {
             call.reject("shareExportedImage failed: " + e.getMessage());
         }
+    }
+
+    public static void onNativeAlarmEvent(String action, String alarmKey, String sheetId) {
+        JSObject payload = new JSObject();
+        payload.put("hasAction", true);
+        payload.put("action", action);
+        payload.put("alarmKey", alarmKey != null ? alarmKey : "");
+        payload.put("sheetId", sheetId != null ? sheetId : "");
+
+        TearSheetNativePlugin inst = activeInstance;
+        if (inst != null && inst.hasListeners("alarmNotificationAction")) {
+            inst.notifyListeners("alarmNotificationAction", payload);
+        } else {
+            pendingAlarmAction = payload;
+        }
+    }
+
+    @PluginMethod
+    public void ensureNotificationPermission(PluginCall call) {
+        AlarmRingManager.ensureChannel(getContext());
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            JSObject res = new JSObject();
+            res.put("granted", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+            call.resolve(res);
+            return;
+        }
+        if (getPermissionState("notifications") == PermissionState.GRANTED) {
+            JSObject res = new JSObject();
+            res.put("granted", true);
+            call.resolve(res);
+            return;
+        }
+        requestPermissionForAlias("notifications", call, "notificationsPermCallback");
+    }
+
+    @PermissionCallback
+    private void notificationsPermCallback(PluginCall call) {
+        JSObject res = new JSObject();
+        res.put("granted", getPermissionState("notifications") == PermissionState.GRANTED);
+        call.resolve(res);
+    }
+
+    @PluginMethod
+    public void startAlarmNotification(PluginCall call) {
+        String alarmKey = call.getString("alarmKey", "");
+        String sheetId = call.getString("sheetId", "");
+        String title = call.getString("title", "落纸 · 到期闹铃响铃中");
+        String body = call.getString("body", "您有一条便签待办即将截止");
+        Long timeoutObj = call.getLong("timeoutMs", 60000L);
+        long timeoutMs = timeoutObj != null ? timeoutObj : 60000L;
+
+        boolean inForeground = getActivity() != null && !getActivity().isFinishing();
+        boolean posted = AlarmRingManager.startAlarm(
+            getContext(),
+            alarmKey,
+            sheetId,
+            title,
+            body,
+            timeoutMs,
+            inForeground
+        );
+
+        JSObject out = new JSObject();
+        out.put("posted", posted);
+        out.put("notificationsEnabled", NotificationManagerCompat.from(getContext()).areNotificationsEnabled());
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void stopAlarmNotification(PluginCall call) {
+        AlarmRingManager.stopAlarm(getContext(), true);
+        JSObject out = new JSObject();
+        out.put("stopped", true);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void consumePendingAlarmAction(PluginCall call) {
+        JSObject item = pendingAlarmAction;
+        pendingAlarmAction = null;
+        if (item == null) {
+            JSObject empty = new JSObject();
+            empty.put("hasAction", false);
+            call.resolve(empty);
+            return;
+        }
+        call.resolve(item);
     }
 }

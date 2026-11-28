@@ -427,7 +427,7 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
             seed="loading-collab"
             className="mx-auto flex max-w-md flex-col items-center gap-2 p-8 text-center"
           >
-            <Mascot pose="carry" size={82} tier="hi" seed="loading-stubby" />
+            <Mascot pose="carry" size={82} seed="loading-stubby" />
             <p className="font-script text-2xl font-bold text-ink">正在展开好友递来的便签…</p>
           </Paper>
         ) : needsPassword ? (
@@ -443,7 +443,7 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
           >
             <form onSubmit={handleUnlockSubmit} className="space-y-4">
               <div className="flex flex-col items-center gap-2 text-center">
-                <Mascot pose="halt" size={76} tier="hi" seed="pwd-stubby" />
+                <Mascot pose="halt" size={76} seed="pwd-stubby" />
                 <h1 className="font-script text-2xl font-bold text-ink">
                   这张便签需要访问密码
                 </h1>
@@ -521,7 +521,7 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
             seed="revoked-collab"
             className="mx-auto flex max-w-md flex-col items-center gap-3 p-8 text-center"
           >
-            <Mascot pose="shrug" size={88} tier="hi" seed="revoked-stubby" />
+            <Mascot pose="shrug" size={88} seed="revoked-stubby" />
             <h1 className="font-script text-3xl font-bold text-ink">便签已销毁失效</h1>
             <p className="font-hand text-base text-ink-soft">{revokedOrMissing}</p>
             {onBackToLocalBinder ? (
@@ -582,7 +582,7 @@ export function CollabSheetPage({ shortId, onBackToLocalBinder }: CollabSheetPag
               shadow="card"
               tilt={0.12}
               seed={`stamp-rack:${shortId}`}
-              className="mt-6 space-y-3 px-3.5 py-3.5 sm:px-5"
+              className="ts-deferred-section mt-6 space-y-3 px-3.5 py-3.5 sm:px-5"
             >
               <div className="flex flex-wrap items-center justify-between gap-1 font-hand text-xs text-ink-soft">
                 <span className="font-bold text-ink">互动印章台</span>

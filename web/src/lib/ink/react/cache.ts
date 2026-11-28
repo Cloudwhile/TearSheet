@@ -10,6 +10,7 @@ export interface FrameRequest<P> {
   params: P
   seed: string
   tier: Tier
+  grain?: boolean
   density: Density
   dir: Dir
   knobs: Knobs
@@ -102,7 +103,8 @@ const sum = (parts: Partial<Record<string, string>>): number => {
 export function frameKey<P>(recipe: Recipe<P>, req: FrameRequest<P>): string {
   const b = bucketBox(req.box.w, req.box.h)
   const tier = req.density === 'calm' ? 'lo' : req.tier
-  return [`${recipe.id}@${recipe.rev}`, `${b.w}x${b.h}`, req.seed, tier, req.density, req.dir, req.pad ?? '', req.paramsKey ?? stableStringify(req.params), knobsKey(req.knobs)].join('|')
+  const grainTag = req.grain === false ? 'g0' : 'g1'
+  return [`${recipe.id}@${recipe.rev}`, `${b.w}x${b.h}`, req.seed, tier, grainTag, req.density, req.dir, req.pad ?? '', req.paramsKey ?? stableStringify(req.params), knobsKey(req.knobs)].join('|')
 }
 
 export function inkFrame<P>(recipe: Recipe<P>, req: FrameRequest<P>): Frame {

@@ -30,7 +30,9 @@ import {
 import { burnMasksIntoWebP, sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
 import { loadAIConfig, saveAIConfig, structureScrubbedInput } from '@/lib/ai/aiClient';
 import {
+  checkPendingAndroidAlarmAction,
   checkPendingAndroidShare,
+  ensureAndroidNotificationPermission,
   pullAndroidWidgetDeltas,
   pushSheetToAndroidWidget,
   runOfflineChineseOCR,
@@ -89,13 +91,41 @@ function loadSavedSheets(): TearSheet[] {
   return createInitialDemoSheets();
 }
 
+const DESKTOP_MEDIA_QUERY = '(min-width: 1024px)';
+
+function detectDesktopViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia(DESKTOP_MEDIA_QUERY).matches;
+}
+
+function buildWidgetFingerprint(sheet: TearSheet | undefined): string {
+  if (!sheet) return '';
+  const todos = sheet.blocks
+    .filter((b) => b.type === 'todo')
+    .map(
+      (b) =>
+        `${b.id}:${b.checked ? 1 : 0}:${(b.spans ?? [])
+          .map((sp) => (sp.kind === 'redacted' || sp.masked ? '#' : sp.text ?? ''))
+          .join('')}`,
+    )
+    .join('|');
+  return `${sheet.id}::${sheet.title}::${sheet.dueAt ?? ''}::${todos}`;
+}
+
 interface StudioPageProps {
   onOpenCollabShortId?: (shortId: string) => void;
 }
 
 export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
-  const [sheets, setSheets] = useState<TearSheet[]>(() => loadSavedSheets());
-  const [activeId, setActiveId] = useState<string>(() => loadSavedSheets()[0]?.id ?? '');
+  const initialSheetsRef = useRef<TearSheet[] | null>(null);
+  if (initialSheetsRef.current === null) {
+    initialSheetsRef.current = loadSavedSheets();
+  }
+  const [sheets, setSheets] = useState<TearSheet[]>(() => initialSheetsRef.current!);
+  const [activeId, setActiveId] = useState<string>(() => initialSheetsRef.current![0]?.id ?? '');
+  const [isDesktopViewport, setIsDesktopViewport] = useState<boolean>(detectDesktopViewport);
   const [mobileView, setMobileView] = useState<MobileTabView>('binder');
   const [desktopStage, setDesktopStage] = useState<DesktopStageView>('sheet');
   const [settingsSubPage, setSettingsSubPage] = useState<SettingsSubPage>('hub');
@@ -137,8 +167,23 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
 
   const composerFileRef = useRef<HTMLInputElement | null>(null);
   const polaroidFileRef = useRef<HTMLInputElement | null>(null);
+  const latestSheetsRef = useRef<TearSheet[]>(sheets);
+  latestSheetsRef.current = sheets;
+  const storageDirtyRef = useRef(false);
+  const isFirstStoragePassRef = useRef(true);
+  const lastWidgetFingerprintRef = useRef<string>('');
 
   const activeSheet = sheets.find((s) => s.id === activeId) ?? sheets[0];
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mql = window.matchMedia(DESKTOP_MEDIA_QUERY);
+    const onViewportChange = () => setIsDesktopViewport(mql.matches);
+    mql.addEventListener('change', onViewportChange);
+    return () => mql.removeEventListener('change', onViewportChange);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.remove('dark');
@@ -146,6 +191,9 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
       localStorage.removeItem('tearsheet_dark_lamp_v1');
     } catch {
       // ignore
+    }
+    if (reminderSettings.enabled) {
+      void ensureAndroidNotificationPermission();
     }
     return () => {
       stopAlarmRingLoop();
@@ -164,27 +212,37 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     setActiveAlarms((prev) => prev.filter((a) => a.alarmKey !== alarmKey));
   }, []);
 
+  const alarmScheduleFingerprint = sheets
+    .map(
+      (s) =>
+        `${s.id}:${s.dueAt ?? 0}:${s.blocks
+          .map((b) => (b.dueAt && !b.checked ? `${b.id}@${b.dueAt}` : ''))
+          .filter(Boolean)
+          .join(',')}`,
+    )
+    .join('|');
+
   useEffect(() => {
     const checkAlarms = () => {
-      const due = scanDueAlarms(sheets, reminderSettings);
+      const due = scanDueAlarms(latestSheetsRef.current, reminderSettings);
       if (due.length === 0) return;
       due.forEach((a) => markAlarmFired(a.alarmKey));
+      const primary = due[0];
+      const bodyText =
+        primary.leadMinutes > 0
+          ? `${primary.title} 将在 ${primary.leadMinutes} 分钟内截止`
+          : `${primary.title} 已到达截止时间`;
       setIsAlarmRinging(true);
       startAlarmRingLoop({
         timeoutMs: ALARM_RING_TIMEOUT_MS,
+        alarmKey: primary.alarmKey,
+        sheetId: primary.sheetId,
+        notificationTitle: '落纸 · 到期闹铃响铃中',
+        notificationBody: bodyText,
         onTimeout: () => {
           setIsAlarmRinging(false);
         },
       });
-      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-        try {
-          new Notification('落纸 · 到期提醒', {
-            body: `${due[0].title} 将在 ${due[0].leadMinutes} 分钟内截止！`,
-          });
-        } catch {
-          // ignore notification error
-        }
-      }
       setActiveAlarms((prev) => {
         const existing = new Set(prev.map((p) => p.alarmKey));
         const fresh = due.filter((d) => !existing.has(d.alarmKey));
@@ -195,9 +253,10 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     checkAlarms();
     const timer = setInterval(checkAlarms, 5000);
     return () => clearInterval(timer);
-  }, [sheets, reminderSettings]);
+  }, [alarmScheduleFingerprint, reminderSettings]);
 
   const updateLeadMinutes = useCallback((mins: number) => {
+    void ensureAndroidNotificationPermission();
     setReminderSettings((prev) => {
       const next = { ...prev, enabled: true, leadMinutes: mins };
       saveReminderSettings(next);
@@ -208,13 +267,15 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   const handleSaveReminder = useCallback((next: ReminderSettings) => {
     setReminderSettings(next);
     saveReminderSettings(next);
-    if (!next.enabled) {
+    if (next.enabled) {
+      void ensureAndroidNotificationPermission();
+    } else {
       stopAlarmRingLoop();
       setIsAlarmRinging(false);
     }
     setStatusBanner(
       next.enabled
-        ? `已开启到期闹铃：截止前 ${next.leadMinutes} 分钟循环响铃提醒`
+        ? `已开启到期闹铃：截止前 ${next.leadMinutes} 分钟在通知栏响铃提醒`
         : '已关闭到期闹铃提醒',
     );
   }, []);
@@ -262,18 +323,60 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   );
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SHEETS_STORAGE_KEY, JSON.stringify(sheets));
-    } catch {
-      // ignore quota error
+    if (isFirstStoragePassRef.current) {
+      isFirstStoragePassRef.current = false;
+      return;
     }
+    storageDirtyRef.current = true;
+    const timer = setTimeout(() => {
+      storageDirtyRef.current = false;
+      try {
+        localStorage.setItem(SHEETS_STORAGE_KEY, JSON.stringify(latestSheetsRef.current));
+      } catch {
+        // ignore quota error
+      }
+    }, 450);
+    return () => clearTimeout(timer);
   }, [sheets]);
 
   useEffect(() => {
+    const flushPendingSheets = () => {
+      if (!storageDirtyRef.current) return;
+      storageDirtyRef.current = false;
+      try {
+        localStorage.setItem(SHEETS_STORAGE_KEY, JSON.stringify(latestSheetsRef.current));
+      } catch {
+        // ignore quota error
+      }
+    };
+    const onVisibilityHide = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSheets();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityHide);
+    window.addEventListener('pagehide', flushPendingSheets);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityHide);
+      window.removeEventListener('pagehide', flushPendingSheets);
+      flushPendingSheets();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
     const pinnedSheet = sheets.find((s) => s.pinnedToWidget);
-    if (pinnedSheet) {
-      void pushSheetToAndroidWidget(pinnedSheet, getPublicServerOrigin());
+    if (!pinnedSheet) {
+      lastWidgetFingerprintRef.current = '';
+      return;
     }
+    const nextFp = buildWidgetFingerprint(pinnedSheet);
+    if (nextFp === lastWidgetFingerprintRef.current) return;
+    const timer = setTimeout(() => {
+      lastWidgetFingerprintRef.current = nextFp;
+      void pushSheetToAndroidWidget(pinnedSheet, getPublicServerOrigin());
+    }, 600);
+    return () => clearTimeout(timer);
   }, [sheets]);
 
   // Realtime sync back to Owner Studio if active sheet is shared
@@ -393,10 +496,45 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
       );
     };
 
+    const applyAlarmAction = (payload: {
+      action?: 'stop' | 'open' | 'timeout';
+      alarmKey?: string;
+      sheetId?: string;
+    }) => {
+      setIsAlarmRinging(false);
+      if (payload.action === 'stop' || payload.action === 'open') {
+        stopAlarmRingLoop();
+        if (payload.alarmKey) {
+          setActiveAlarms((prev) => prev.filter((a) => a.alarmKey !== payload.alarmKey));
+        } else {
+          setActiveAlarms([]);
+        }
+      }
+      if (payload.action === 'open' && payload.sheetId) {
+        setActiveId(payload.sheetId);
+        setMobileView('sheet');
+        setDesktopStage('sheet');
+      }
+    };
+
+    const drainAlarmAction = async () => {
+      const pending = await checkPendingAndroidAlarmAction();
+      if (pending) applyAlarmAction(pending);
+    };
+
     void handleIncomingShare();
     void mergeWidgetDeltas();
+    void drainAlarmAction();
 
     let subHandle: { remove: () => Promise<void> } | null = null;
+    let alarmSubHandle: { remove: () => Promise<void> } | null = null;
+    TearSheetNative.addListener('alarmNotificationAction', (payload) => {
+      applyAlarmAction(payload);
+    })
+      .then((h) => {
+        alarmSubHandle = h;
+      })
+      .catch(() => {});
     TearSheetNative.addListener('shareIntentReceived', async (payload) => {
       if (payload.text) {
         const maybeLink = parseRelayShareLink(payload.text);
@@ -424,6 +562,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     const onVis = () => {
       if (document.visibilityState === 'visible') {
         void mergeWidgetDeltas();
+        void drainAlarmAction();
       }
     };
     document.addEventListener('visibilitychange', onVis);
@@ -431,6 +570,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     return () => {
       document.removeEventListener('visibilitychange', onVis);
       void subHandle?.remove();
+      void alarmSubHandle?.remove();
     };
   }, [onOpenCollabShortId]);
 
@@ -724,7 +864,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
   return (
     <Desk
       as="div"
-      objects={['pencil', 'clips', 'coffee', 'pins']}
+      objects={isDesktopViewport ? ['pencil', 'clips', 'coffee', 'pins'] : false}
       seed="tearsheet-studio"
       className="min-h-dvh px-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-6 sm:px-6 lg:pb-12"
     >
@@ -743,7 +883,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
         className="hidden"
       />
 
-      {activeSheet && (
+      {activeSheet && !isDesktopViewport && (
         <MobileBinderWorkspace
           sheets={sheets}
           activeSheet={activeSheet}
@@ -789,7 +929,8 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
       )}
 
       {/* ==================== DESKTOP STUDIO (`>= lg`) ==================== */}
-      <div className="hidden lg:block">
+      {isDesktopViewport && (
+      <div>
         <Paper
           as="header"
           stock="paper"
@@ -1089,6 +1230,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           </main>
         </div>
       </div>
+      )}
 
       {/* Composer Drawer */}
       <Drawer open={composerOpen} onOpenChange={setComposerOpen}>

@@ -83,6 +83,7 @@ export interface RunRequest<P> {
   params: P
   seed: string
   tier: Tier
+  grain?: boolean
   density: Density
   dir: Dir
   knobs: Knobs
@@ -107,7 +108,7 @@ export function runRecipe<P>(recipe: Recipe<P>, req: RunRequest<P>): RawFrame {
   const calm = req.density === 'calm'
   const tier: Tier = calm ? 'lo' : req.tier
   const wanted = new Set<InkLayerName>(req.lazy ?? [])
-  const inkOpts: InkOptions = { tier, calm, knobs: req.knobs }
+  const inkOpts: InkOptions = { tier, calm, grain: req.grain, knobs: req.knobs }
   const seed = `${req.seed}|${recipe.id}`
   const lazyOnly = req.lazyOnly === true
   const ctxBase = { tier, density: req.density, calm, knobs: req.knobs, dir: req.dir, seed, lazyOnly }

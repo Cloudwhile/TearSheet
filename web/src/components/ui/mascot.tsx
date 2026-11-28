@@ -3,10 +3,11 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
-import { useEnsureInkDefs } from "@/lib/ink/react"
+import { useEnsureInkDefs, useInkContext } from "@/lib/ink/react"
 import { mascot, mascotProps, type MascotPose } from "@/lib/ink/art/mascots"
 import { drawMascot } from "@/lib/ink/art/mascot-draw"
 import { memo } from "@/lib/ink/art-draw"
+import { hashSeed } from "@/lib/ink/rng"
 import type { ArtDef } from "@/lib/ink/art/types"
 
 const frames = mascotProps.frames as Record<string, ArtDef>
@@ -17,7 +18,7 @@ function Mascot({
   seed,
   label,
   frame,
-  tier = "lo",
+  tier,
   shadow = true,
   className,
   style,
@@ -32,12 +33,15 @@ function Mascot({
   shadow?: boolean
 }) {
   useEnsureInkDefs()
-  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "")
+  const ctx = useInkContext()
+  const resolvedTier = tier ?? ctx.tier
   const flip = frame === undefined ? undefined : frames[`${pose}-${frame}`]
   const def = flip ?? (mascot as Record<string, ArtDef>)[pose]
   if (!def) return null
   const px = Math.max(16, Math.round(size))
-  const res = memo(`mascot|${pose}|${flip ? frame : ""}|${px}|${tier}|${seed ?? ""}|${uid}`, () => drawMascot(def, px, seed ?? pose, { tier, idPrefix: `ll-${uid}` }), 240)
+  const cacheKey = `mascot|${pose}|${flip ? frame : ""}|${px}|${resolvedTier}|${ctx.grain ? 1 : 0}|${seed ?? ""}`
+  const idPrefix = `ll-mc-${hashSeed(cacheKey).toString(36)}`
+  const res = memo(cacheKey, () => drawMascot(def, px, seed ?? pose, { tier: resolvedTier, grain: ctx.grain, idPrefix }), 240)
   return (
     <svg
       data-slot="mascot"

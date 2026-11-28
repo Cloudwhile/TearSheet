@@ -378,6 +378,8 @@
   --ll-shadow-sticky: 0 1px 1px rgb(var(--ll-shade) / calc(0.2 * var(--ll-shadow-k))), 0 9px 10px -7px rgb(var(--ll-shade) / calc(0.34 * var(--ll-shadow-k)));
   --ll-drop-sheet: drop-shadow(0 1px 0.75px rgb(var(--ll-shade) / calc(0.22 * var(--ll-shadow-k)))) drop-shadow(0 8px 8px rgb(var(--ll-shade) / calc(0.14 * var(--ll-shadow-k))));
   --ll-drop-sticker: drop-shadow(0 1px 0.6px rgb(var(--ll-shade) / calc(0.26 * var(--ll-shadow-k)))) drop-shadow(0 3px 3px rgb(var(--ll-shade) / calc(0.14 * var(--ll-shadow-k))));
+  --ll-drop-tape: drop-shadow(0 0.6px 0.8px rgb(var(--ll-shade) / calc(0.18 * var(--ll-shadow-k))));
+  --ll-drop-prop: drop-shadow(0 1px 0.8px rgb(var(--ll-shade) / calc(0.3 * var(--ll-shadow-k)))) drop-shadow(0 3px 2.4px rgb(var(--ll-shade) / calc(0.16 * var(--ll-shadow-k))));
   --ll-paper-light: linear-gradient(135deg, rgb(255 255 255 / 0.38), rgb(255 255 255 / 0) 42%, rgb(var(--ll-shade) / calc(0.035 * var(--ll-shadow-k))));
   --ll-desk-vignette: radial-gradient(ellipse 120% 100% at 50% 40%, transparent 60%, rgb(var(--ll-shade) / calc(0.05 * var(--ll-shadow-k))));
   --ll-overlay-dim: radial-gradient(ellipse 90% 80% at 50% 38%, rgb(var(--ll-shade) / calc(0.16 * var(--ll-shadow-k))), rgb(var(--ll-shade) / calc(0.23 * var(--ll-shadow-k))) 55%, rgb(var(--ll-shade) / calc(0.34 * var(--ll-shadow-k))));
@@ -1019,6 +1021,28 @@
   stroke-dasharray: 1;
   stroke-dashoffset: 0;
   animation: ll-draw var(--ll-dur-draw) var(--ll-ease-out) var(--ll-draw-delay) both;
+}
+
+@media (pointer: coarse), (max-width: 1023px) {
+  :root, [data-theme], [data-ll-scope] {
+    --ll-blend: normal;
+    --ll-drop-sheet: none;
+    --ll-drop-sticker: none;
+    --ll-drop-tape: none;
+    --ll-drop-prop: none;
+  }
+  svg[data-ink] {
+    isolation: auto;
+  }
+  .ll-paper::before, .ll-face {
+    background-image: var(--ll-paper-light);
+    background-size: 100% 100%;
+    background-position: 0 0;
+  }
+  .ll-desk {
+    background-image: var(--ll-desk-vignette);
+    background-size: 100% 100%;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
