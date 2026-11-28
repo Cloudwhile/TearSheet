@@ -249,31 +249,45 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     expect(compareSemver('v0.1.0-alpha.2', '0.1.0-alpha.1')).toBe(1);
     expect(compareSemver('v0.1.0-alpha.1', '0.1.0-alpha.1')).toBe(0);
 
-    // Client release notes adapter strips server GHCR/Docker & 64-hex SHA256 tables while keeping user changes
+    // Client release notes adapter strips server GHCR/Docker/Server-API & 64-hex SHA256 tables while keeping client changes & role boundary note
     const rawGitHubRelease = [
+      '> [!IMPORTANT]',
+      '> - **客户端与服务端边界说明**：Android 客户端可纯单机离线独立使用，无需部署任何服务端。',
+      '',
+      '### 客户端新增功能 (Client Added)',
+      '- **自定义图片印章**：支持选图入章与保存常用章。',
+      '',
       '### 性能优化 (Performance)',
       '- **移动端流畅度大幅提升**：重写高频渲染路径。',
       '',
-      '### 问题修复 (Fixed)',
+      '### 客户端问题修复 (Client Fixed)',
       '- **到期闹铃挂载通知栏**：随时点击停止响铃。',
       '',
-      '### 升级与部署 (Upgrade & Deployment)',
+      '### 服务端与内置 Web 分享端更新 (Server & Web)',
+      '- 新增 `PUT /api/v1/relay/{shortId}` 与 PostgreSQL 连接池兼容优化。',
+      '',
+      '### 客户端与服务端选型及部署说明 (Upgrade & Deployment)',
       '```bash',
-      'docker pull ghcr.io/cloudwhile/tearsheet:0.1.0-alpha.2',
+      'docker pull ghcr.io/cloudwhile/tearsheet:0.1.0-alpha.4',
       '```',
       '',
       '### 发行产物与校验摘要 (Artifacts & SHA-256 Checksums)',
-      '| 平台 | 文件 | SHA-256 |',
-      '| :--- | :--- | :--- |',
-      '| Windows x64 | [tearsheet-v0.1.0-alpha.2-windows-amd64.zip](https://example.com/a.zip) | `a3714a94888af48aa4ee2581b675c1e362c128d4370000000000000000000000` |',
+      '| 角色 | 平台 | 文件 | 说明 | SHA-256 |',
+      '| :---: | :--- | :--- | :--- | :--- |',
+      '| **服务端** | Windows x64 | [tearsheet-v0.1.0-alpha.4-windows-amd64.zip](https://example.com/a.zip) | 服务端 | `a3714a94888af48aa4ee2581b675c1e362c128d4370000000000000000000000` |',
       '',
-      '**完整变更对比 (Full Changelog)**: https://github.com/Cloudwhile/TearSheet/compare/v0.1.0-alpha.1...v0.1.0-alpha.2',
+      '**完整变更对比 (Full Changelog)**: https://github.com/Cloudwhile/TearSheet/compare/v0.1.0-alpha.3...v0.1.0-alpha.4',
     ].join('\n');
 
     const adapted = adaptReleaseMarkdownForClient(rawGitHubRelease);
+    expect(adapted).toContain('客户端与服务端边界说明');
+    expect(adapted).toContain('### 客户端新增功能');
+    expect(adapted).not.toContain('(Client Added)');
     expect(adapted).toContain('### 性能优化');
     expect(adapted).toContain('移动端流畅度大幅提升');
-    expect(adapted).toContain('### 问题修复');
+    expect(adapted).toContain('### 客户端问题修复');
+    expect(adapted).not.toContain('PUT /api/v1/relay');
+    expect(adapted).not.toContain('PostgreSQL');
     expect(adapted).not.toContain('docker pull');
     expect(adapted).not.toContain('ghcr.io');
     expect(adapted).not.toContain('windows-amd64.zip');

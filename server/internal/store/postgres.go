@@ -23,25 +23,31 @@ type PostgresStore struct {
 	pool *pgxpool.Pool
 }
 
+func withDBTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, 12*time.Second)
+}
+
 func NewPostgresStore(ctx context.Context, databaseURL string) (*PostgresStore, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("parse DATABASE_URL: %w", err)
 	}
-	if cfg.MaxConns < 16 {
-		cfg.MaxConns = 16
-	}
 	cfg.ConnConfig.ConnectTimeout = 8 * time.Second
 	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	initCtx, cancel := withDBTimeout(ctx)
+	defer cancel()
+	pool, err := pgxpool.NewWithConfig(initCtx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
-	if err := pool.Ping(ctx); err != nil {
+	if err := pool.Ping(initCtx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
 	}
-	if _, err := pool.Exec(ctx, initMigrationSQL); err != nil {
+	if _, err := pool.Exec(initCtx, initMigrationSQL); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("apply postgres migrations: %w", err)
 	}

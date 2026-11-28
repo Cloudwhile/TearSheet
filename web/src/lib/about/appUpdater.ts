@@ -43,7 +43,7 @@ export function adaptReleaseMarkdownForClient(rawMarkdown: string): string {
   let skipSection = false;
 
   const SERVER_HEADING_RE =
-    /^(#{1,6})\s+.*(升级与部署|发行产物|校验摘要|构建产物|部署说明|Artifacts|Checksums|Upgrade\s*&\s*Deployment|SHA-?256)/i;
+    /^(#{1,6})\s+.*(升级与部署|选型及部署|发行产物|校验摘要|构建产物|部署说明|服务端更新|服务端变更|服务端与内置\s*Web|Artifacts|Checksums|Upgrade\s*&\s*Deployment|Server(?:\s*&\s*Web)?|SHA-?256)/i;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -54,9 +54,9 @@ export function adaptReleaseMarkdownForClient(rawMarkdown: string): string {
         continue;
       }
       skipSection = false;
-      // Clean bilingual English suffixes like `(Added)` / `(Performance)` / `(Fixed)`
+      // Clean bilingual English suffixes like `(Added)` / `(Client Fixed)` / `(Performance)`
       const cleanedHeading = trimmed.replace(
-        /\s*[（(](?:Added|Changed|Performance|Fixed|Security|Deprecated|Removed)[)）]\s*$/i,
+        /\s*[（(](?:Client\s+)?(?:Added(?:\s*&\s*Changed)?|Changed|Performance|Fixed|Security|Deprecated|Removed)[)）]\s*$/i,
         '',
       );
       kept.push(cleanedHeading);

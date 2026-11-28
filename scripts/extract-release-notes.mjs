@@ -64,29 +64,34 @@ if (distDir && fs.existsSync(path.join(distDir, 'SHA256SUMS.txt'))) {
 
 const assetMeta = [
   {
+    role: '**客户端**',
     file: `TearSheet-${version}-android-release.apk`,
     platform: 'Android 8.0+ (ARM64 / ARMv7 / x86_64)',
-    desc: '签名版原生客户端安装包（含离线中文 OCR 与桌面小组件）',
+    desc: '个人主力活页夹 App（单机离线可用，含闹铃、桌面小组件、离线 OCR 与相册长图）',
   },
   {
+    role: '**服务端**',
     file: `tearsheet-${version}-linux-amd64.tar.gz`,
     platform: 'Linux x86_64',
-    desc: '单进程服务端 + Web 静态资源独立部署包',
+    desc: '可选自建限时在线分享协作中继服 `tearsheetd` + 内置轻量 Web 分享页',
   },
   {
+    role: '**服务端**',
     file: `tearsheet-${version}-linux-arm64.tar.gz`,
     platform: 'Linux ARM64',
-    desc: '单进程服务端 + Web 静态资源独立部署包',
+    desc: '可选自建限时在线分享协作中继服 `tearsheetd` + 内置轻量 Web 分享页',
   },
   {
+    role: '**服务端**',
     file: `tearsheet-${version}-darwin-arm64.tar.gz`,
     platform: 'macOS Apple Silicon (ARM64)',
-    desc: '单进程服务端 + Web 静态资源独立部署包',
+    desc: '可选自建限时在线分享协作中继服 `tearsheetd` + 内置轻量 Web 分享页',
   },
   {
+    role: '**服务端**',
     file: `tearsheet-${version}-windows-amd64.zip`,
     platform: 'Windows x64',
-    desc: '单进程服务端 + Web 静态资源独立部署包',
+    desc: '可选自建限时在线分享协作中继服 `tearsheetd` + 内置轻量 Web 分享页',
   },
 ];
 
@@ -96,23 +101,29 @@ const rows = assetMeta
     const sha = shaMap.get(a.file);
     const link = `[${a.file}](${repoUrl}/releases/download/${version}/${a.file})`;
     const shaCell = sha ? `\`${sha}\`` : '见 `SHA256SUMS.txt`';
-    return `| ${a.platform} | ${link} | ${shaCell} |`;
+    return `| ${a.role} | ${a.platform} | ${link} | ${a.desc} | ${shaCell} |`;
   });
 
 const deploySection = [
-  '### 升级与部署说明 (Upgrade & Deployment)',
+  '### 客户端与服务端选型及部署说明 (Upgrade & Deployment)',
   '',
-  '- **Android 客户端**：下载下方 `.apk` 安装包覆盖安装；`v0.1.0-alpha.3` 及后续版本客户端支持启动自动检测新版本、应用内底部轻量进度后台下载、自动调起系统安装并在升级完成后自动清理安装包。',
-  '- **Docker 容器部署（GHCR 多架构镜像 `linux/amd64`、`linux/arm64`）**：',
+  '1. **Android 客户端（普通个人用户仅需下载此项 · 单机离线即可完整使用）**',
+  `   - **适用对象**：日常记录活页便签、待办清单、机密牛皮纸、离线图片文字识别、到期循环闹铃、桌面小组件与导出长图保存相册的用户（**无需下载或部署任何服务端**）。`,
+  `   - **安装与升级**：下载下方表格第一行 **客户端** 的 \`TearSheet-${version}-android-release.apk\` 直接安装或覆盖升级；已安装 \`v0.1.0-alpha.3\` 及以上版本的设备也可直接在客户端内自动检测更新、后台可视进度下载并自动安装清理。`,
+  '2. **限时分享服务端与内置 Web 分享页（仅自建「在线分享链接 / 二维码多人协作」时按需部署）**',
+  '   - **适用对象**：需要自建在线分享中继服，以便将撕下的便签生成限时链接/二维码供同伴免登录实时打勾、加盖文字/图片印章的用户（服务端到期自动覆写销毁数据，不存储个人日常活页夹；浏览器直接访问服务端域名仅提供轻量在线分享发布与扫码协作页面）。',
+  '   - **方式 A — Docker 容器部署（GHCR 多架构镜像 `linux/amd64`、`linux/arm64`）**：',
   '',
   '```bash',
   `docker pull ${ghcrImage}:${bareVersion}`,
   '```',
   '',
+  '   - **方式 B — 独立二进制包部署**：按服务器系统下载下方表格 **服务端** 行的 `.tar.gz` / `.zip` 压缩包，解压后运行单进程 `tearsheetd`（已内置轻量 Web 静态资源，默认纯内存零外部数据库依赖，可选配置 PostgreSQL）。',
+  '',
   '### 发行产物与校验摘要 (Artifacts & SHA-256 Checksums)',
   '',
-  '| 适用平台 | 发行包文件 | SHA-256 校验值 |',
-  '| :--- | :--- | :--- |',
+  '| 端侧角色 | 适用平台 | 发行包文件 | 用途说明 | SHA-256 校验值 |',
+  '| :---: | :--- | :--- | :--- | :--- |',
   ...rows,
 ];
 

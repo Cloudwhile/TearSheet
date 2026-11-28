@@ -26,7 +26,20 @@ import (
 	"tearsheet/server/internal/ws"
 )
 
-var sharedTestDSN string
+var (
+	sharedTestDSN string
+	sharedPgStore *store.PostgresStore
+)
+
+func withSingleConnPoolParam(dsn string) string {
+	if strings.Contains(strings.ToLower(dsn), "pool_max_conns") {
+		return dsn
+	}
+	if strings.Contains(dsn, "?") {
+		return dsn + "&pool_max_conns=1"
+	}
+	return dsn + "?pool_max_conns=1"
+}
 
 func readEnvFileKey(path, key string) string {
 	b, err := os.ReadFile(path)
@@ -61,7 +74,19 @@ func TestMain(m *testing.M) {
 		dsn = readEnvFileKey(filepath.Join("..", "..", ".env"), "DATABASE_URL")
 	}
 	sharedTestDSN = dsn
-	os.Exit(m.Run())
+	if sharedTestDSN != "" {
+		pgSt, err := store.NewPostgresStore(context.Background(), withSingleConnPoolParam(sharedTestDSN))
+		if err == nil {
+			sharedPgStore = pgSt
+		} else {
+			fmt.Fprintf(os.Stderr, "[api_test] skipping optional postgres harness (unreachable DATABASE_URL): %v\n", err)
+		}
+	}
+	code := m.Run()
+	if sharedPgStore != nil {
+		sharedPgStore.Close()
+	}
+	os.Exit(code)
 }
 
 type backendHarness struct {
@@ -103,19 +128,15 @@ func buildHarnesses(t *testing.T) []backendHarness {
 		})
 	}
 
-	// 2. Optional PostgresStore (tested whenever DATABASE_URL / TEST_DATABASE_URL is configured)
-	if sharedTestDSN != "" {
+	// 2. Optional PostgresStore (tested whenever DATABASE_URL / TEST_DATABASE_URL is reachable)
+	if sharedPgStore != nil {
 		tmpDir := t.TempDir()
 		uploadsDir := filepath.Join(tmpDir, "uploads")
 		_ = os.MkdirAll(uploadsDir, 0o755)
-		pgSt, err := store.NewPostgresStore(context.Background(), sharedTestDSN)
-		if err != nil {
-			t.Fatalf("new postgres store: %v", err)
-		}
-		hub := ws.NewHub(pgSt)
-		rp := reaper.NewReaper(pgSt, hub, uploadsDir, 30*time.Second)
+		hub := ws.NewHub(sharedPgStore)
+		rp := reaper.NewReaper(sharedPgStore, hub, uploadsDir, 30*time.Second)
 		router := api.NewRouter(api.ServerDeps{
-			Store:       pgSt,
+			Store:       sharedPgStore,
 			Hub:         hub,
 			Reaper:      rp,
 			UploadsDir:  uploadsDir,
@@ -125,10 +146,9 @@ func buildHarnesses(t *testing.T) []backendHarness {
 		t.Cleanup(func() {
 			rp.StopAll()
 			ts.Close()
-			pgSt.Close()
 		})
 		list = append(list, backendHarness{
-			name: "postgres", ts: ts, st: pgSt, hub: hub, rp: rp, uploadsDir: uploadsDir,
+			name: "postgres", ts: ts, st: sharedPgStore, hub: hub, rp: rp, uploadsDir: uploadsDir,
 		})
 	}
 
