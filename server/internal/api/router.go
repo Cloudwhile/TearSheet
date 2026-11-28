@@ -431,10 +431,11 @@ func NewRouter(deps ServerDeps) http.Handler {
 			return
 		}
 		var op model.ShareOp
-		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&op); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&op); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid op json"})
 			return
 		}
+		op.OwnerToken = strings.TrimSpace(r.Header.Get("X-Owner-Token"))
 		res, err := deps.Store.ApplyShareOp(r.Context(), shortID, op)
 		if err != nil {
 			if errors.Is(err, store.ErrShareNotFound) {

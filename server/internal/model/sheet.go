@@ -81,12 +81,14 @@ type Span struct {
 }
 
 type StampMark struct {
-	ID         string `json:"id"`
-	Label      string `json:"label"`
-	By         string `json:"by"`
-	InkColor   string `json:"inkColor"`
-	SeedOffset int    `json:"seedOffset"`
-	At         int64  `json:"at"`
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	By           string `json:"by"`
+	ByClientID   string `json:"byClientId,omitempty"`
+	InkColor     string `json:"inkColor"`
+	ImageDataUrl string `json:"imageDataUrl,omitempty"`
+	SeedOffset   int    `json:"seedOffset"`
+	At           int64  `json:"at"`
 }
 
 type ImageBlock struct {
@@ -118,19 +120,52 @@ type ShareMeta struct {
 }
 
 type Actor struct {
+	ClientID string `json:"clientId,omitempty"`
 	Nickname string `json:"nickname"`
 	InkColor string `json:"inkColor"`
 }
 
 type ShareOp struct {
-	OpID     string     `json:"opId"`
-	Type     string     `json:"type"` // toggle_todo | add_stamp | remove_stamp | append_todo
-	BlockID  string     `json:"blockId,omitempty"`
-	Checked  *bool      `json:"checked,omitempty"`
-	Stamp    *StampMark `json:"stamp,omitempty"`
-	StampID  string     `json:"stampId,omitempty"`
-	TodoText string     `json:"todoText,omitempty"`
-	Actor    Actor      `json:"actor"`
+	OpID       string     `json:"opId"`
+	Type       string     `json:"type"` // toggle_todo | add_stamp | remove_stamp | append_todo
+	BlockID    string     `json:"blockId,omitempty"`
+	Checked    *bool      `json:"checked,omitempty"`
+	Stamp      *StampMark `json:"stamp,omitempty"`
+	StampID    string     `json:"stampId,omitempty"`
+	TodoText   string     `json:"todoText,omitempty"`
+	Actor      Actor      `json:"actor"`
+	OwnerToken string     `json:"-"`
+	IsOwner    bool       `json:"-"`
+}
+
+func isSafeStampColor(c string) bool {
+	c = strings.TrimSpace(c)
+	if len(c) != 4 && len(c) != 7 {
+		return false
+	}
+	if c[0] != '#' {
+		return false
+	}
+	for i := 1; i < len(c); i++ {
+		ch := c[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func sanitizeStampImageDataUrl(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 131072 {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "data:image/webp;base64,") ||
+		strings.HasPrefix(trimmed, "data:image/png;base64,") ||
+		strings.HasPrefix(trimmed, "data:image/jpeg;base64,") {
+		return trimmed
+	}
+	return ""
 }
 
 // ValidateAndSanitizeSharedSheet acts as the server-side second line of defense:
@@ -176,6 +211,9 @@ func ValidateAndSanitizeSharedSheet(sheet *TearSheet) error {
 				return fmt.Errorf("%w: non-redacted span carries tokenRef at block %s", ErrPlaintextLeakDetected, b.ID)
 			}
 		}
+		for sti := range b.Stamps {
+			b.Stamps[sti].ImageDataUrl = sanitizeStampImageDataUrl(b.Stamps[sti].ImageDataUrl)
+		}
 		if b.Image != nil {
 			// Masks must already be burned into pixels before upload; strip raw coordinates & transient query keys.
 			b.Image.Masks = nil
@@ -199,8 +237,12 @@ func ApplyOpToSheet(sheet *TearSheet, op ShareOp, allowGuestAppend bool) error {
 	if len([]rune(nick)) > 16 {
 		nick = string([]rune(nick)[:16])
 	}
+	clientID := strings.TrimSpace(op.Actor.ClientID)
+	if len(clientID) > 48 {
+		clientID = clientID[:48]
+	}
 	inkColor := strings.TrimSpace(op.Actor.InkColor)
-	if inkColor == "" {
+	if !isSafeStampColor(inkColor) {
 		inkColor = "#23408f"
 	}
 
@@ -232,20 +274,30 @@ func ApplyOpToSheet(sheet *TearSheet, op ShareOp, allowGuestAppend bool) error {
 		return ErrBlockNotFound
 
 	case "add_stamp":
-		if op.Stamp == nil || strings.TrimSpace(op.Stamp.Label) == "" {
-			return fmt.Errorf("%w: stamp label required", ErrInvalidOperation)
+		if op.Stamp == nil {
+			return fmt.Errorf("%w: stamp required", ErrInvalidOperation)
 		}
+		cleanImg := sanitizeStampImageDataUrl(op.Stamp.ImageDataUrl)
 		labelRunes := []rune(strings.TrimSpace(op.Stamp.Label))
+		if len(labelRunes) == 0 && cleanImg == "" {
+			return fmt.Errorf("%w: stamp label or image required", ErrInvalidOperation)
+		}
 		if len(labelRunes) > 10 {
 			labelRunes = labelRunes[:10]
 		}
+		stampColor := strings.TrimSpace(op.Stamp.InkColor)
+		if !isSafeStampColor(stampColor) {
+			stampColor = inkColor
+		}
 		stamp := StampMark{
-			ID:         op.Stamp.ID,
-			Label:      string(labelRunes),
-			By:         nick,
-			InkColor:   inkColor,
-			SeedOffset: op.Stamp.SeedOffset,
-			At:         now,
+			ID:           op.Stamp.ID,
+			Label:        string(labelRunes),
+			By:           nick,
+			ByClientID:   clientID,
+			InkColor:     stampColor,
+			ImageDataUrl: cleanImg,
+			SeedOffset:   op.Stamp.SeedOffset,
+			At:           now,
 		}
 		if stamp.ID == "" {
 			stamp.ID = RandomHex(6)
@@ -269,9 +321,13 @@ func ApplyOpToSheet(sheet *TearSheet, op ShareOp, allowGuestAppend bool) error {
 			if b.ID == op.BlockID {
 				filtered := b.Stamps[:0]
 				for _, s := range b.Stamps {
-					if s.ID != op.StampID {
-						filtered = append(filtered, s)
+					canDelete := op.IsOwner ||
+						(clientID != "" && s.ByClientID != "" && s.ByClientID == clientID) ||
+						(s.ByClientID == "" && s.By == nick)
+					if s.ID == op.StampID && canDelete {
+						continue
 					}
+					filtered = append(filtered, s)
 				}
 				b.Stamps = filtered
 				sheet.UpdatedAt = now
@@ -308,6 +364,7 @@ func ApplyOpToSheet(sheet *TearSheet, op ShareOp, allowGuestAppend bool) error {
 					ID:         "st_" + RandomHex(4),
 					Label:      "+" + nick,
 					By:         nick,
+					ByClientID: clientID,
 					InkColor:   inkColor,
 					SeedOffset: int(now % 97),
 					At:         now,

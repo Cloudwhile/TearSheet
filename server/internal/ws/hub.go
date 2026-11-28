@@ -223,7 +223,8 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, shortID string) {
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(64 << 10)
+	conn.SetReadLimit(256 << 10)
+	wsOwnerToken := strings.TrimSpace(r.URL.Query().Get("ownerToken"))
 
 	client := &clientConn{
 		conn:   conn,
@@ -318,6 +319,9 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, shortID string) {
 				continue
 			}
 			client.mu.Lock()
+			if in.Op.Actor.ClientID == "" {
+				in.Op.Actor.ClientID = client.presence.ClientID
+			}
 			if in.Op.Actor.Nickname == "" {
 				in.Op.Actor.Nickname = client.presence.Nickname
 			}
@@ -325,6 +329,7 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request, shortID string) {
 				in.Op.Actor.InkColor = client.presence.InkColor
 			}
 			client.mu.Unlock()
+			in.Op.OwnerToken = wsOwnerToken
 
 			opCtx, opCancel := context.WithTimeout(ctx, 5*time.Second)
 			res, applyErr := h.store.ApplyShareOp(opCtx, shortID, *in.Op)

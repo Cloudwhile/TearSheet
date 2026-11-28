@@ -27,7 +27,11 @@ import { adaptReleaseMarkdownForClient } from '@/lib/about/appUpdater';
 import { formatRemainingRelayDuration, resolveRelayAssetUrl } from '@/lib/relay/relayClient';
 import { loadAIConfig, structureScrubbedInput } from '@/lib/ai/aiClient';
 import { normalizeServerOrigin, parseRelayShareLink } from '@/lib/native/backendOrigin';
-import { loadSavedCustomStamps, rememberCustomStamp } from '@/lib/collab/persona';
+import {
+  loadSavedCustomStamps,
+  rememberCustomStamp,
+  removeSavedCustomStamp,
+} from '@/lib/collab/persona';
 import { icons } from '@/lib/ink/art/icons';
 import { tokenize, validateArt } from '@/lib/ink/art/dsl';
 import type { TearSheet } from '@/types/sheet';
@@ -347,8 +351,17 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
     });
 
     const stamps = rememberCustomStamp('我带冰块', '#6d3fa0');
-    expect(stamps[0]).toEqual({ label: '我带冰块', color: '#6d3fa0' });
-    expect(loadSavedCustomStamps()[0]).toEqual({ label: '我带冰块', color: '#6d3fa0' });
+    expect(stamps[0]).toMatchObject({ label: '我带冰块', color: '#6d3fa0' });
+    expect(loadSavedCustomStamps()[0]).toMatchObject({ label: '我带冰块', color: '#6d3fa0' });
+
+    const imgStamp = rememberCustomStamp('猫爪章', '#3b7a4b', 'data:image/png;base64,iVBORw0KGgo=');
+    expect(imgStamp[0]).toMatchObject({
+      label: '猫爪章',
+      color: '#3b7a4b',
+      imageDataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+    const afterRemove = removeSavedCustomStamp(imgStamp[0]);
+    expect(afterRemove.some((s) => s.label === '猫爪章')).toBe(false);
 
     const hybridRes = await structureScrubbedInput({
       scrubbedText: '周五火锅采购\n1. 肥牛卷2盒\n2. 冰镇酸梅汤',

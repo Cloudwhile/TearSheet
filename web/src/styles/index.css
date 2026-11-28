@@ -98,10 +98,12 @@ video {
 dialog:modal {
   overscroll-behavior: contain;
   border: none;
+  outline: none;
   padding: 0;
   background: transparent;
   color: var(--ll-ink);
   max-width: min(94vw, 38rem);
+  max-height: calc(100dvh - 1.5rem);
   width: 100%;
   margin: auto;
 }

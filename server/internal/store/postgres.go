@@ -333,17 +333,19 @@ func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op mod
 
 	var (
 		rawJSON   []byte
+		ownerHash []byte
 		pwdHash   []byte
 		rec       ShareRecord
 		revokedAt *time.Time
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT sheet_json, password_hash, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
+		SELECT sheet_json, owner_token_hash, password_hash, allow_guest_append, rev, expires_at, revoked_at, created_at, updated_at
 		FROM shared_sheets
 		WHERE short_id = $1
 		FOR UPDATE
 	`, shortID).Scan(
 		&rawJSON,
+		&ownerHash,
 		&pwdHash,
 		&rec.AllowGuestAppend,
 		&rec.Rev,
@@ -383,6 +385,9 @@ func (s *PostgresStore) ApplyShareOp(ctx context.Context, shortID string, op mod
 		return ApplyOpResult{Record: rec, Duplicate: true}, nil
 	}
 
+	if op.OwnerToken != "" && len(ownerHash) > 0 && subtle.ConstantTimeCompare(ownerHash, hashToken(op.OwnerToken)) == 1 {
+		op.IsOwner = true
+	}
 	if err := model.ApplyOpToSheet(&rec.Sheet, op, rec.AllowGuestAppend); err != nil {
 		return ApplyOpResult{}, err
 	}

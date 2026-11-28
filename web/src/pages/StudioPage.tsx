@@ -616,6 +616,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     let subHandle: { remove: () => Promise<void> } | null = null;
     let alarmSubHandle: { remove: () => Promise<void> } | null = null;
     let updateSubHandle: { remove: () => Promise<void> } | null = null;
+    let widgetPinSubHandle: { remove: () => Promise<void> } | null = null;
 
     void cleanupAndroidUpdateApks();
 
@@ -624,6 +625,14 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
     })
       .then((h) => {
         updateSubHandle = h;
+      })
+      .catch(() => {});
+
+    TearSheetNative.addListener('widgetPinned', () => {
+      setStatusBanner('已成功将落纸小组件添加到手机桌面');
+    })
+      .then((h) => {
+        widgetPinSubHandle = h;
       })
       .catch(() => {});
 
@@ -683,6 +692,7 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
       void subHandle?.remove();
       void alarmSubHandle?.remove();
       void updateSubHandle?.remove();
+      void widgetPinSubHandle?.remove();
     };
   }, [onOpenCollabShortId]);
 
@@ -952,17 +962,62 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
             : s,
       ),
     );
+    if (!Capacitor.isNativePlatform()) {
+      setStatusBanner(
+        nextPinned
+          ? '已标记为桌面便签（在安卓客户端打开即可向手机桌面添加小组件）'
+          : '已取消桌面便签固定',
+      );
+      return;
+    }
     void pushSheetToAndroidWidget(
       nextPinned ? updatedTarget : null,
       getPublicServerOrigin(),
       nextPinned,
+      false,
     ).then((res) => {
       if (!nextPinned) {
         setStatusBanner('已取消桌面小组件固定');
       } else if (res.pinRequested) {
-        setStatusBanner('请在弹出的系统提示中点击「添加」，将小组件放到桌面');
-      } else {
+        setStatusBanner('请在弹出的系统窗口中点击「添加」，将小组件放到桌面');
+      } else if ((res.placedCount ?? 0) > 0) {
         setStatusBanner('已同步到手机桌面小组件，可在桌面直接打勾');
+      } else if (res.pinSupported === false) {
+        setStatusBanner('已同步内容，请长按手机桌面空白处选择「落纸」小组件添加');
+      } else {
+        setStatusBanner('已同步小组件内容，可点「+ 添加组件」放到桌面');
+      }
+    });
+  };
+
+  const requestAddWidgetToHome = () => {
+    if (!activeSheet || !Capacitor.isNativePlatform()) return;
+    const updatedTarget: TearSheet = {
+      ...activeSheet,
+      pinnedToWidget: true,
+      updatedAt: Date.now(),
+    };
+    setSheets((prev) =>
+      prev.map((s) =>
+        s.id === activeSheet.id
+          ? updatedTarget
+          : s.pinnedToWidget
+            ? { ...s, pinnedToWidget: false }
+            : s,
+      ),
+    );
+    void pushSheetToAndroidWidget(
+      updatedTarget,
+      getPublicServerOrigin(),
+      true,
+      true,
+    ).then((res) => {
+      if (res.pinRequested) {
+        setStatusBanner('请在弹出的系统窗口中点击「添加」，将小组件放到桌面');
+      } else if (res.pinSupported === false) {
+        setStatusBanner('当前桌面启动器不支持直接弹窗，请长按手机桌面空白处添加「落纸」小组件');
+      } else {
+        setStatusBanner('已请求桌面添加小组件');
       }
     });
   };
@@ -1082,6 +1137,9 @@ export function StudioPage({ onOpenCollabShortId }: StudioPageProps = {}) {
           onTriggerTearShare={triggerTearAndShare}
           onReattachClip={reattachActiveSheetClip}
           onTogglePinWidget={togglePinToWidget}
+          onRequestAddWidget={
+            Capacitor.isNativePlatform() ? requestAddWidgetToHome : undefined
+          }
           onQuickAppendTodoToActive={quickAppendTodoToActive}
           onUpdateActiveSheet={updateActiveSheet}
           onRequestAddPhoto={() => polaroidFileRef.current?.click()}

@@ -123,7 +123,12 @@ function StampSurface({ className, children, ref, value, defaultValue, onValueCh
                 top: `${i.y * 100}%`,
                 translate: "-50% -50%",
                 rotate: `${i.turn}deg`,
-                ...(i.customColor ? ({ "--ll-red": i.customColor } as React.CSSProperties) : {}),
+                ...(i.customColor
+                  ? ({
+                      "--ll-red": i.customColor,
+                      "--ll-stamp-fill-red": `color-mix(in srgb, ${i.customColor} 28%, transparent)`,
+                    } as React.CSSProperties)
+                  : {}),
               }}
             />
           ))}
@@ -159,6 +164,7 @@ type StampButtonProps = Omit<React.ComponentProps<"button">, "color"> & {
   dashed?: boolean
   impressionId?: string
   place?: { x: number; y: number }
+  disableSurfaceStrike?: boolean
   onStamp?: (impression: StampImpression) => void
   asChild?: boolean
   seed?: string | number
@@ -194,6 +200,7 @@ function StampButtonInner({
   dashed,
   impressionId,
   place = { x: 0.72, y: 0.6 },
+  disableSurfaceStrike = false,
   onStamp,
   onClick,
   asChild = false,
@@ -214,6 +221,29 @@ function StampButtonInner({
   const press = (e: React.MouseEvent<HTMLButtonElement>) => {
     onClick?.(e)
     if (e.defaultPrevented || disabled) return
+    if (disableSurfaceStrike) {
+      onStamp?.({
+        id,
+        press: 1,
+        x: place.x,
+        y: place.y,
+        name: stamp,
+        text,
+        shape,
+        ink: customColor ? "red" : inkProp,
+        customColor,
+        sub,
+        ring,
+        w,
+        h,
+        size,
+        ghost,
+        dashed,
+        turn: 0,
+        seed: `${id}#1`,
+      })
+      return
+    }
     const impression = surface.strike({
       id,
       x: place.x,
@@ -254,7 +284,13 @@ function StampButtonInner({
       style={{
         height: STAMP_KNOB + 38,
         paddingTop: STAMP_KNOB,
-        ...(customColor ? ({ "--ll-red": customColor } as React.CSSProperties) : {}),
+        ...(customColor
+          ? ({
+              "--ll-red": customColor,
+              "--ll-stamp-fill-red": `color-mix(in srgb, ${customColor} 28%, transparent)`,
+              color: customColor,
+            } as React.CSSProperties)
+          : {}),
         ...style,
       }}
       {...props}

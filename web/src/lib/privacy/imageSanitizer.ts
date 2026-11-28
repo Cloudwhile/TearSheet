@@ -67,6 +67,41 @@ export async function sanitizeImageToWebP(
 }
 
 /**
+ * Compresses a user-selected image into a lightweight EXIF-stripped stamp graphic (`<= 112x112`),
+ * preserving alpha transparency for stickers, seals, and cutout icons.
+ */
+export async function sanitizeStampImageToDataUrl(
+  input: File | Blob | string,
+  maxEdge = 112,
+): Promise<string> {
+  const srcUrl = typeof input === 'string' ? input : await readBlobAsDataUrl(input);
+  const img = await loadImageElement(srcUrl);
+
+  const origW = img.naturalWidth || img.width || 96;
+  const origH = img.naturalHeight || img.height || 96;
+  const scale = Math.min(1, maxEdge / Math.max(1, origW, origH));
+  const width = Math.max(1, Math.round(origW * scale));
+  const height = Math.max(1, Math.round(origH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Canvas 2D 上下文不可用');
+  }
+
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  let dataUrl = canvas.toDataURL('image/webp', 0.84);
+  if (!dataUrl.startsWith('data:image/webp')) {
+    dataUrl = canvas.toDataURL('image/png');
+  }
+  return dataUrl;
+}
+
+/**
  * Pixel-level black masking tape burn-in!
  * Draws opaque hand-torn black masking tape directly into target WebP pixels before
  * sending to Cloud Vision OCR or Tear & Share server — original masked pixels NEVER leave phone!

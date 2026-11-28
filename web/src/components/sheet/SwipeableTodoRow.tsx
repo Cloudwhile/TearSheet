@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { Block } from '@/types/sheet';
+import type { Block, StampMark } from '@/types/sheet';
 import { spanCharLength } from '@/lib/ink/spanRangeStyler';
 import { HandCheckbox, InlineSpanView, RubberStamp } from '@/components/ink/PaperPrimitives';
 import { DeadlinePopover } from './DeadlinePopover';
@@ -29,7 +29,9 @@ interface SwipeableTodoRowProps {
   onToggle: (checked: boolean) => void;
   onChangeDueAt?: (nextDueAt: number | null) => void;
   onDelete?: () => void;
-  onStamp: (label: string, color?: string) => void;
+  onStamp: (label: string, color?: string, imageDataUrl?: string) => void;
+  canRemoveStamp?: (stamp: StampMark) => boolean;
+  onRemoveStamp?: (stampId: string) => void;
   onEditPlainText?: (newText: string) => void;
   onInputTextSelect?: (
     blockId: string,
@@ -58,6 +60,8 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
   onChangeDueAt,
   onDelete,
   onStamp,
+  canRemoveStamp,
+  onRemoveStamp,
   onEditPlainText,
   onInputTextSelect,
 }: SwipeableTodoRowProps) {
@@ -414,11 +418,33 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
             >
               <CustomStampBar
                 seed={seed}
-                onApplyStamp={(label, color) => {
-                  onStamp(label, color);
+                onApplyStamp={(label, color, imageDataUrl) => {
+                  onStamp(label, color, imageDataUrl);
                   setTrayOpen(false);
                 }}
               />
+
+              {onRemoveStamp &&
+                (block.stamps ?? []).some((st) =>
+                  canRemoveStamp ? canRemoveStamp(st) : editable,
+                ) && (
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-pencil-mark/50 pt-1.5 font-hand text-xs">
+                    <span className="text-ink-soft">撤回我的印章：</span>
+                    {(block.stamps ?? [])
+                      .filter((st) => (canRemoveStamp ? canRemoveStamp(st) : editable))
+                      .map((st) => (
+                        <button
+                          key={`tray-rm:${st.id}`}
+                          type="button"
+                          onClick={() => onRemoveStamp(st.id)}
+                          className="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-xs border border-red/40 bg-red/8 px-2 py-0.5 font-bold text-red hover:bg-red/15"
+                        >
+                          <span>×</span>
+                          <span>{st.label || '图片章'}</span>
+                        </button>
+                      ))}
+                  </div>
+                )}
 
               {editable && (onEditPlainText || onDelete) && (
                 <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-dashed border-pencil-mark/50 pt-1.5">
@@ -471,16 +497,37 @@ const SwipeableTodoRowImpl = function SwipeableTodoRow({
                   ✓ {block.checkedBy.nickname} 已勾
                 </span>
               )}
-              {(block.stamps ?? []).map((st) => (
-                <RubberStamp
-                  key={st.id}
-                  label={st.label}
-                  subLabel={st.by}
-                  customColor={st.inkColor}
-                  seed={seed + st.seedOffset}
-                  compact
-                />
-              ))}
+              {(block.stamps ?? []).map((st) => {
+                const removable = Boolean(
+                  onRemoveStamp && (canRemoveStamp ? canRemoveStamp(st) : editable),
+                );
+                return (
+                  <span key={st.id} className="relative inline-flex items-center">
+                    <RubberStamp
+                      label={st.label}
+                      subLabel={st.by}
+                      customColor={st.inkColor}
+                      imageDataUrl={st.imageDataUrl}
+                      seed={seed + st.seedOffset}
+                      compact
+                    />
+                    {removable && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRemoveStamp?.(st.id);
+                        }}
+                        title="删除此印章"
+                        aria-label={`删除印章：${st.label || '图片章'}`}
+                        className="-ms-2 -mt-5 z-10 inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full border border-pencil-mark/75 bg-paper text-[12px] leading-none font-bold text-ink-soft shadow-2xs transition-colors hover:border-red hover:bg-red hover:text-white active:scale-95"
+                      >
+                        ×
+                      </button>
+                    )}
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>

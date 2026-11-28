@@ -20,25 +20,28 @@
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/preview_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="302 宿舍周五火锅采买单"
+                android:text="落纸 · 桌面便签"
                 android:textColor="#26211C"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/preview_subtitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
-                android:text="1/2 已勾选 · 点击直接同步"
+                android:text="点击复选框即可直接在桌面打勾"
                 android:textColor="#594F44"
                 android:textSize="11sp" />
         </LinearLayout>
 
         <TextView
+            android:id="@+id/preview_stamp"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_widget_stamp"
@@ -46,7 +49,7 @@
             android:paddingTop="2dp"
             android:paddingRight="6dp"
             android:paddingBottom="2dp"
-            android:text="采购单"
+            android:text="落纸"
             android:textColor="#B83726"
             android:textSize="11sp"
             android:textStyle="bold" />
@@ -58,6 +61,7 @@
         android:background="#E0D8CA" />
 
     <LinearLayout
+        android:id="@+id/preview_row1"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
@@ -67,40 +71,14 @@
         android:paddingRight="4dp">
 
         <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:importantForAccessibility="no"
-            android:src="@drawable/ic_ll_check_on" />
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="10dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:fontFamily="serif"
-            android:maxLines="1"
-            android:text="肥牛卷 2 盒 + 手打虾滑"
-            android:textColor="#786D60"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingLeft="4dp"
-        android:paddingRight="4dp">
-
-        <ImageView
+            android:id="@+id/preview_row1_icon"
             android:layout_width="20dp"
             android:layout_height="20dp"
             android:importantForAccessibility="no"
             android:src="@drawable/ic_ll_check_off" />
 
         <TextView
+            android:id="@+id/preview_row1_text"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginLeft="10dp"
@@ -108,7 +86,38 @@
             android:ellipsize="end"
             android:fontFamily="serif"
             android:maxLines="1"
-            android:text="娃娃菜、金针菇、火锅宽粉"
+            android:text="待办事项一"
+            android:textColor="#2A2420"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/preview_row2"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingLeft="4dp"
+        android:paddingRight="4dp">
+
+        <ImageView
+            android:id="@+id/preview_row2_icon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:importantForAccessibility="no"
+            android:src="@drawable/ic_ll_check_off" />
+
+        <TextView
+            android:id="@+id/preview_row2_text"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginLeft="10dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="serif"
+            android:maxLines="1"
+            android:text="待办事项二"
             android:textColor="#2A2420"
             android:textSize="13sp" />
     </LinearLayout>

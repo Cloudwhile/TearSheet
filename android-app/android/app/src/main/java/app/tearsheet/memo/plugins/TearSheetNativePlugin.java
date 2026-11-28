@@ -1,16 +1,24 @@
 package app.tearsheet.memo.plugins;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.util.Base64;
+import android.widget.RemoteViews;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -34,6 +42,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.FileProvider;
@@ -47,8 +56,9 @@ import app.tearsheet.memo.widget.WidgetSheetStore;
  * TearSheet Custom Native Plugin:
  * 1) Android System Share Intent (`ACTION_SEND` text & image) silent ingestion;
  * 2) Bundled GMS-free Offline Chinese ML Kit Text Recognition (`com.google.mlkit:text-recognition-chinese`);
- * 3) Bidirectional Home-Screen AppWidget state bridge (`WidgetSheetStore`);
- * 4) Android Heads-Up Ongoing Alarm Notification & synchronized chime control (`AlarmRingManager`).
+ * 3) Bidirectional Home-Screen AppWidget state bridge (`WidgetSheetStore`) + launcher pin request;
+ * 4) MediaStore / Scoped-Storage local gallery PNG saver with legacy storage permission support;
+ * 5) Android Heads-Up Ongoing Alarm Notification & synchronized chime control (`AlarmRingManager`).
  */
 @CapacitorPlugin(
     name = "TearSheetNative",
@@ -56,6 +66,10 @@ import app.tearsheet.memo.widget.WidgetSheetStore;
         @Permission(
             strings = { Manifest.permission.POST_NOTIFICATIONS },
             alias = "notifications"
+        ),
+        @Permission(
+            strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE },
+            alias = "storage"
         )
     }
 )
@@ -212,12 +226,84 @@ public class TearSheetNativePlugin extends Plugin {
         }
     }
 
+    public static void onWidgetPinned() {
+        JSObject payload = new JSObject();
+        payload.put("pinned", true);
+        TearSheetNativePlugin inst = activeInstance;
+        if (inst != null && inst.hasListeners("widgetPinned")) {
+            inst.notifyListeners("widgetPinned", payload);
+        }
+    }
+
+    private void requestLauncherPinWidget(Context ctx, PluginCall call, int placedCount, boolean synced) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            JSObject out = new JSObject();
+            out.put("synced", synced);
+            out.put("placedCount", placedCount);
+            out.put("pinSupported", false);
+            out.put("pinRequested", false);
+            call.resolve(out);
+            return;
+        }
+
+        final AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
+        final ComponentName cn = new ComponentName(ctx, TearSheetWidgetProvider.class);
+        final boolean supported = mgr.isRequestPinAppWidgetSupported();
+        if (!supported) {
+            JSObject out = new JSObject();
+            out.put("synced", synced);
+            out.put("placedCount", placedCount);
+            out.put("pinSupported", false);
+            out.put("pinRequested", false);
+            call.resolve(out);
+            return;
+        }
+
+        Runnable triggerPin = () -> {
+            boolean requested = false;
+            try {
+                Intent pinnedIntent = new Intent(ctx, TearSheetWidgetProvider.class);
+                pinnedIntent.setAction(TearSheetWidgetProvider.ACTION_WIDGET_PINNED);
+                int cbFlags = PendingIntent.FLAG_UPDATE_CURRENT
+                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
+                PendingIntent successCallback = PendingIntent.getBroadcast(ctx, 8842, pinnedIntent, cbFlags);
+
+                Bundle extras = new Bundle();
+                RemoteViews preview = TearSheetWidgetProvider.buildPreviewRemoteViews(ctx);
+                extras.putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, preview);
+
+                try {
+                    requested = mgr.requestPinAppWidget(cn, extras, successCallback);
+                } catch (Exception previewErr) {
+                    requested = mgr.requestPinAppWidget(cn, null, successCallback);
+                }
+            } catch (Exception e) {
+                requested = false;
+            }
+            JSObject out = new JSObject();
+            out.put("synced", synced);
+            out.put("placedCount", placedCount);
+            out.put("pinSupported", true);
+            out.put("pinRequested", requested);
+            call.resolve(out);
+        };
+
+        Activity act = getActivity();
+        if (act != null && !act.isFinishing()) {
+            act.runOnUiThread(triggerPin);
+        } else {
+            triggerPin.run();
+        }
+    }
+
     @PluginMethod
     public void syncPinnedWidgetSheet(PluginCall call) {
         String sheetJson = call.getString("sheetJson", "");
         String serverBaseUrl = call.getString("serverBaseUrl", "");
         Boolean requestPinObj = call.getBoolean("requestPin", false);
         boolean requestPin = requestPinObj != null && requestPinObj;
+        Boolean forcePinObj = call.getBoolean("forceRequestPin", false);
+        boolean forceRequestPin = forcePinObj != null && forcePinObj;
 
         Context ctx = getContext();
         if (sheetJson == null || sheetJson.isEmpty()) {
@@ -225,6 +311,8 @@ public class TearSheetNativePlugin extends Plugin {
             TearSheetWidgetProvider.refreshAllWidgets(ctx);
             JSObject cleared = new JSObject();
             cleared.put("synced", true);
+            cleared.put("pinSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && AppWidgetManager.getInstance(ctx).isRequestPinAppWidgetSupported());
             cleared.put("pinRequested", false);
             call.resolve(cleared);
             return;
@@ -233,23 +321,138 @@ public class TearSheetNativePlugin extends Plugin {
         WidgetSheetStore.savePinnedSheet(ctx, sheetJson, serverBaseUrl);
         TearSheetWidgetProvider.refreshAllWidgets(ctx);
 
-        boolean pinRequested = false;
         AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
         ComponentName cn = new ComponentName(ctx, TearSheetWidgetProvider.class);
         int[] existingIds = mgr.getAppWidgetIds(cn);
         int placedCount = existingIds != null ? existingIds.length : 0;
 
-        if (requestPin && placedCount == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            if (mgr.isRequestPinAppWidgetSupported()) {
-                pinRequested = mgr.requestPinAppWidget(cn, null, null);
-            }
+        if (forceRequestPin || (requestPin && placedCount == 0)) {
+            requestLauncherPinWidget(ctx, call, placedCount, true);
+            return;
         }
 
         JSObject out = new JSObject();
         out.put("synced", true);
         out.put("placedCount", placedCount);
-        out.put("pinRequested", pinRequested);
+        out.put("pinSupported", Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+            && mgr.isRequestPinAppWidgetSupported());
+        out.put("pinRequested", false);
         call.resolve(out);
+    }
+
+    @PluginMethod
+    public void requestPinHomeWidget(PluginCall call) {
+        Context ctx = getContext();
+        AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
+        ComponentName cn = new ComponentName(ctx, TearSheetWidgetProvider.class);
+        int[] existingIds = mgr.getAppWidgetIds(cn);
+        int placedCount = existingIds != null ? existingIds.length : 0;
+        requestLauncherPinWidget(ctx, call, placedCount, true);
+    }
+
+    @PluginMethod
+    public void saveImageToGallery(PluginCall call) {
+        String dataUrl = call.getString("imageDataUrl", "");
+        if (dataUrl == null || dataUrl.isEmpty()) {
+            call.reject("imageDataUrl is required");
+            return;
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+            if (getPermissionState("storage") != PermissionState.GRANTED) {
+                requestPermissionForAlias("storage", call, "storagePermCallback");
+                return;
+            }
+        }
+        writeImageBytesToGallery(call);
+    }
+
+    @PermissionCallback
+    private void storagePermCallback(PluginCall call) {
+        if (getPermissionState("storage") == PermissionState.GRANTED) {
+            writeImageBytesToGallery(call);
+        } else {
+            JSObject denied = new JSObject();
+            denied.put("saved", false);
+            denied.put("permissionDenied", true);
+            denied.put("error", "未授予本地存储权限，无法保存长图到相册");
+            call.resolve(denied);
+        }
+    }
+
+    private void writeImageBytesToGallery(PluginCall call) {
+        String dataUrl = call.getString("imageDataUrl", "");
+        String fileName = call.getString("fileName", "tearsheet_" + System.currentTimeMillis() + ".png");
+        int comma = dataUrl.indexOf(',');
+        String b64 = comma >= 0 ? dataUrl.substring(comma + 1) : dataUrl;
+        String safeName = fileName.replaceAll("[^a-zA-Z0-9._\\-\\u4e00-\\u9fa5]", "_");
+        if (!safeName.toLowerCase().endsWith(".png")) {
+            safeName = safeName + ".png";
+        }
+
+        try {
+            byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+            Context ctx = getContext();
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = ctx.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+                values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/TearSheet");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+
+                Uri itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (itemUri == null) {
+                    call.reject("MediaStore insert returned null");
+                    return;
+                }
+                try (OutputStream os = resolver.openOutputStream(itemUri)) {
+                    if (os == null) {
+                        resolver.delete(itemUri, null, null);
+                        call.reject("Failed to open MediaStore OutputStream");
+                        return;
+                    }
+                    os.write(raw);
+                    os.flush();
+                }
+                ContentValues doneValues = new ContentValues();
+                doneValues.put(MediaStore.Images.Media.IS_PENDING, 0);
+                resolver.update(itemUri, doneValues, null, null);
+
+                JSObject res = new JSObject();
+                res.put("saved", true);
+                res.put("path", "Pictures/TearSheet/" + safeName);
+                call.resolve(res);
+            } else {
+                File picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
+                File albumDir = new File(picturesDir, "TearSheet");
+                if (!albumDir.exists() && !albumDir.mkdirs()) {
+                    call.reject("Failed to create Pictures/TearSheet directory");
+                    return;
+                }
+                File outFile = new File(albumDir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(raw);
+                    fos.flush();
+                }
+                MediaScannerConnection.scanFile(
+                    ctx,
+                    new String[] { outFile.getAbsolutePath() },
+                    new String[] { "image/png" },
+                    null
+                );
+
+                JSObject res = new JSObject();
+                res.put("saved", true);
+                res.put("path", outFile.getAbsolutePath());
+                call.resolve(res);
+            }
+        } catch (Exception e) {
+            JSObject errOut = new JSObject();
+            errOut.put("saved", false);
+            errOut.put("error", "保存长图失败：" + e.getMessage());
+            call.resolve(errOut);
+        }
     }
 
     @PluginMethod

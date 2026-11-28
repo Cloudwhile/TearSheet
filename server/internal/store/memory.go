@@ -318,6 +318,9 @@ func (m *MemoryRelayStore) ApplyShareOp(_ context.Context, shortID string, op mo
 		}, nil
 	}
 
+	if op.OwnerToken != "" && subtle.ConstantTimeCompare(entry.ownerTokenHash, hashToken(op.OwnerToken)) == 1 {
+		op.IsOwner = true
+	}
 	if err := model.ApplyOpToSheet(&currentSheet, op, entry.allowGuestAppend); err != nil {
 		return ApplyOpResult{}, err
 	}

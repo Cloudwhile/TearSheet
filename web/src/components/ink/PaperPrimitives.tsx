@@ -233,6 +233,7 @@ export function RubberStamp({
   tone = 'red',
   subLabel,
   customColor,
+  imageDataUrl,
   seed,
   compact = false,
 }: {
@@ -240,9 +241,44 @@ export function RubberStamp({
   tone?: StampTone;
   subLabel?: string;
   customColor?: string;
+  imageDataUrl?: string;
   seed: number;
   compact?: boolean;
 }) {
+  if (imageDataUrl) {
+    const borderInk = customColor || '#c2412d';
+    const deg = (((seed * 37) % 36) - 18) / 10;
+    return (
+      <span
+        role="img"
+        aria-label={label ? `图片印章：${label}` : '图片印章'}
+        style={{
+          borderColor: borderInk,
+          color: borderInk,
+          transform: `rotate(${deg.toFixed(1)}deg)`,
+          backgroundColor: `color-mix(in srgb, ${borderInk} 8%, #fffdf8)`,
+        }}
+        className="inline-flex items-center gap-1.5 rounded-sm border-2 px-1.5 py-1 align-middle shadow-2xs select-none"
+      >
+        <img
+          src={imageDataUrl}
+          alt={label || '印章图案'}
+          className={`${compact ? 'size-9' : 'size-11'} shrink-0 rounded-2xs object-contain`}
+        />
+        {(Boolean(label.trim()) || Boolean(subLabel)) && (
+          <span className="flex flex-col pr-0.5 leading-tight">
+            {Boolean(label.trim()) && (
+              <span className="font-hand text-xs font-bold">{label}</span>
+            )}
+            {subLabel && (
+              <span className="font-hand text-[10px] opacity-85">{subLabel}</span>
+            )}
+          </span>
+        )}
+      </span>
+    );
+  }
+
   const ink = customColor ? 'red' : inferInkFromColor(customColor, tone);
   const charCount = Array.from(label).length;
   const baseW = compact ? 92 : 112;
@@ -260,7 +296,14 @@ export function RubberStamp({
       ghost={!compact}
       dashed={label === '存疑' || label === '待办'}
       seed={`stamp:${seed}:${label}:${subLabel ?? ''}`}
-      style={customColor ? ({ '--ll-red': customColor } as React.CSSProperties) : undefined}
+      style={
+        customColor
+          ? ({
+              '--ll-red': customColor,
+              '--ll-stamp-fill-red': `color-mix(in srgb, ${customColor} 28%, transparent)`,
+            } as React.CSSProperties)
+          : undefined
+      }
       className="inline-block align-middle"
     />
   );

@@ -738,3 +738,185 @@ func TestRelayPasswordProtectedShare(t *testing.T) {
 		})
 	}
 }
+
+func TestStampColorPreservationImageStampAndRemoveAuthorization(t *testing.T) {
+	for _, h := range buildHarnesses(t) {
+		t.Run(h.name, func(t *testing.T) {
+			sessBody, _ := json.Marshal(map[string]any{
+				"ttlSeconds":       600,
+				"allowGuestAppend": true,
+			})
+			sessResp, err := http.Post(h.ts.URL+"/api/v1/relay/sessions", "application/json", bytes.NewReader(sessBody))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sess struct {
+				ShortID        string `json:"shortId"`
+				UploadToken    string `json:"uploadToken"`
+				OwnerToken     string `json:"ownerToken"`
+				CommitSheetURL string `json:"commitSheetUrl"`
+			}
+			_ = json.NewDecoder(sessResp.Body).Decode(&sess)
+			sessResp.Body.Close()
+
+			f := false
+			commitBody, _ := json.Marshal(map[string]any{
+				"sheet": map[string]any{
+					"id":        "s_stamp_test",
+					"seed":      888,
+					"title":     "盖章颜色与删除测试",
+					"stock":     "lined",
+					"createdAt": 1000,
+					"updatedAt": 1000,
+					"blocks": []any{
+						map[string]any{
+							"id":      "todo_1",
+							"type":    "todo",
+							"checked": f,
+							"spans":   []any{map[string]any{"kind": "text", "text": "采购抹茶蛋糕"}},
+						},
+					},
+				},
+			})
+			commitReq, _ := http.NewRequest(http.MethodPut, h.ts.URL+sess.CommitSheetURL, bytes.NewReader(commitBody))
+			commitReq.Header.Set("Content-Type", "application/json")
+			commitReq.Header.Set("X-Upload-Token", sess.UploadToken)
+			commitResp, err := http.DefaultClient.Do(commitReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			commitResp.Body.Close()
+
+			// 1. Collaborator with purple pen (#6b4ba6) stamps green preset "已买好" (#3b7a4b) + image stamp
+			imgDataURL := makeMinimalValidWebPDataURL()
+			addOp, _ := json.Marshal(map[string]any{
+				"opId":    "op_add_green_1",
+				"type":    "add_stamp",
+				"blockId": "todo_1",
+				"stamp": map[string]any{
+					"id":           "stm_green_1",
+					"label":        "已买好",
+					"inkColor":     "#3b7a4b",
+					"imageDataUrl": imgDataURL,
+					"seedOffset":   12,
+				},
+				"actor": map[string]any{
+					"clientId": "pen_alice_1",
+					"nickname": "紫罗兰·山雀",
+					"inkColor": "#6b4ba6",
+				},
+			})
+			opResp, err := http.Post(h.ts.URL+"/api/v1/relay/"+sess.ShortID+"/ops", "application/json", bytes.NewReader(addOp))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var addRes struct {
+				Sheet model.TearSheet `json:"sheet"`
+			}
+			_ = json.NewDecoder(opResp.Body).Decode(&addRes)
+			opResp.Body.Close()
+
+			stamps := addRes.Sheet.Blocks[0].Stamps
+			if len(stamps) != 1 {
+				t.Fatalf("expected 1 stamp, got %d", len(stamps))
+			}
+			if stamps[0].InkColor != "#3b7a4b" {
+				t.Fatalf("expected preset stamp color #3b7a4b to be preserved, got %s", stamps[0].InkColor)
+			}
+			if stamps[0].ImageDataUrl != imgDataURL {
+				t.Fatalf("expected imageDataUrl to round-trip")
+			}
+
+			// 2. Another guest (even spoofing nickname!) cannot delete Alice's stamp
+			spoofRmOp, _ := json.Marshal(map[string]any{
+				"opId":    "op_spoof_rm",
+				"type":    "remove_stamp",
+				"blockId": "todo_1",
+				"stampId": "stm_green_1",
+				"actor": map[string]any{
+					"clientId": "pen_mallory_9",
+					"nickname": "紫罗兰·山雀",
+					"inkColor": "#23408f",
+				},
+			})
+			spoofResp, _ := http.Post(h.ts.URL+"/api/v1/relay/"+sess.ShortID+"/ops", "application/json", bytes.NewReader(spoofRmOp))
+			var spoofRes struct {
+				Sheet model.TearSheet `json:"sheet"`
+			}
+			_ = json.NewDecoder(spoofResp.Body).Decode(&spoofRes)
+			spoofResp.Body.Close()
+			if len(spoofRes.Sheet.Blocks[0].Stamps) != 1 {
+				t.Fatalf("expected spoofed guest remove_stamp to be rejected")
+			}
+
+			// 3. Alice (even after renaming her nickname!) CAN delete her own stamp via clientId
+			aliceRmOp, _ := json.Marshal(map[string]any{
+				"opId":    "op_alice_rm",
+				"type":    "remove_stamp",
+				"blockId": "todo_1",
+				"stampId": "stm_green_1",
+				"actor": map[string]any{
+					"clientId": "pen_alice_1",
+					"nickname": "改名后的小鹿",
+					"inkColor": "#6b4ba6",
+				},
+			})
+			aliceResp, _ := http.Post(h.ts.URL+"/api/v1/relay/"+sess.ShortID+"/ops", "application/json", bytes.NewReader(aliceRmOp))
+			var aliceRes struct {
+				Sheet model.TearSheet `json:"sheet"`
+			}
+			_ = json.NewDecoder(aliceResp.Body).Decode(&aliceRes)
+			aliceResp.Body.Close()
+			if len(aliceRes.Sheet.Blocks[0].Stamps) != 0 {
+				t.Fatalf("expected stamp author to delete own stamp, got %d remaining", len(aliceRes.Sheet.Blocks[0].Stamps))
+			}
+
+			// 4. Add a guest stamp and verify sheet owner (with X-Owner-Token) can also delete it
+			guestOp, _ := json.Marshal(map[string]any{
+				"opId":    "op_guest_add",
+				"type":    "add_stamp",
+				"blockId": "todo_1",
+				"stamp": map[string]any{
+					"id":       "stm_guest_2",
+					"label":    "",
+					"inkColor": "#c2412d",
+					"imageDataUrl": imgDataURL,
+				},
+				"actor": map[string]any{
+					"clientId": "pen_bob_2",
+					"nickname": "鲍勃",
+					"inkColor": "#23408f",
+				},
+			})
+			guestAddResp, _ := http.Post(h.ts.URL+"/api/v1/relay/"+sess.ShortID+"/ops", "application/json", bytes.NewReader(guestOp))
+			guestAddResp.Body.Close()
+
+			ownerRmOp, _ := json.Marshal(map[string]any{
+				"opId":    "op_owner_rm",
+				"type":    "remove_stamp",
+				"blockId": "todo_1",
+				"stampId": "stm_guest_2",
+				"actor": map[string]any{
+					"clientId": "pen_owner_0",
+					"nickname": "便签主人",
+					"inkColor": "#3b7a4b",
+				},
+			})
+			ownerReq, _ := http.NewRequest(http.MethodPost, h.ts.URL+"/api/v1/relay/"+sess.ShortID+"/ops", bytes.NewReader(ownerRmOp))
+			ownerReq.Header.Set("Content-Type", "application/json")
+			ownerReq.Header.Set("X-Owner-Token", sess.OwnerToken)
+			ownerResp, err := http.DefaultClient.Do(ownerReq)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var ownerRes struct {
+				Sheet model.TearSheet `json:"sheet"`
+			}
+			_ = json.NewDecoder(ownerResp.Body).Decode(&ownerRes)
+			ownerResp.Body.Close()
+			if len(ownerRes.Sheet.Blocks[0].Stamps) != 0 {
+				t.Fatalf("expected sheet owner with X-Owner-Token to delete stamp, got %d remaining", len(ownerRes.Sheet.Blocks[0].Stamps))
+			}
+		})
+	}
+}

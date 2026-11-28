@@ -200,14 +200,21 @@ export async function renderSheetToHighResPng(
   const pal = STOCK_PALETTES[sheet.stock] ?? STOCK_PALETTES.lined;
   const fontStack = `'LXGW WenKai', 'LXGW WenKai Lite', '霞鹜文楷', 'Kaiti SC', serif`;
 
-  // Preload polaroid images
+  // Preload polaroid images and image stamps
   const loadedImages = new Map<string, HTMLImageElement>();
+  const loadedStampImages = new Map<string, HTMLImageElement>();
   for (const b of sheet.blocks) {
     if (b.type === 'polaroid' && b.image) {
       const src = b.image.localDataUrl || (await fetchRelayImageAsDataUrl(b.image.remoteUrl));
       if (src) {
         const img = await loadSameOriginImage(src);
         if (img) loadedImages.set(b.id, img);
+      }
+    }
+    for (const st of b.stamps ?? []) {
+      if (st.imageDataUrl && !loadedStampImages.has(st.id)) {
+        const stImg = await loadSameOriginImage(st.imageDataUrl);
+        if (stImg) loadedStampImages.set(st.id, stImg);
       }
     }
   }
@@ -248,7 +255,8 @@ export async function renderSheetToHighResPng(
     }
     const availW = b.type === 'todo' ? contentW - 44 : contentW - 24;
     const lines = measureAndWrapSpans(mctx, b.spans ?? [], availW);
-    const stampsH = b.stamps && b.stamps.length > 0 ? 34 : 0;
+    const hasImgStamp = Boolean(b.stamps?.some((st) => Boolean(st.imageDataUrl)));
+    const stampsH = b.stamps && b.stamps.length > 0 ? (hasImgStamp ? 54 : 34) : 0;
     const checkedByH = b.checked && b.checkedBy ? 24 : 0;
     const h = Math.max(40, lines.length * 32 + 12 + stampsH + checkedByH);
     blockLayouts.push({ block: b, lines, height: h });
@@ -583,15 +591,51 @@ export async function renderSheetToHighResPng(
     if (b.stamps && b.stamps.length > 0) {
       let sx = textStartX;
       for (const st of b.stamps) {
-        const tag = `${st.label} · ${st.by}`;
-        ctx.font = `600 13px ${fontStack}`;
-        const tw = ctx.measureText(tag).width + 16;
-        ctx.strokeStyle = st.inkColor || '#b83726';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(sx, lineY - 19, tw, 24);
-        ctx.fillStyle = st.inkColor || '#b83726';
-        ctx.fillText(tag, sx + 8, lineY - 3);
-        sx += tw + 10;
+        const stColor = st.inkColor || '#b83726';
+        const stImg = loadedStampImages.get(st.id);
+        if (stImg) {
+          const tag = st.label ? `${st.label} · ${st.by}` : st.by;
+          ctx.font = `600 12px ${fontStack}`;
+          const textW = tag ? ctx.measureText(tag).width + 10 : 0;
+          const boxW = 38 + textW + 8;
+          const boxH = 42;
+          if (sx + boxW > W - padX && sx > textStartX) {
+            sx = textStartX;
+            lineY += 46;
+          }
+          ctx.save();
+          ctx.fillStyle = 'rgba(255, 253, 248, 0.9)';
+          ctx.fillRect(sx, lineY - 22, boxW, boxH);
+          ctx.strokeStyle = stColor;
+          ctx.lineWidth = 1.6;
+          ctx.strokeRect(sx, lineY - 22, boxW, boxH);
+          const iw = stImg.naturalWidth || 32;
+          const ih = stImg.naturalHeight || 32;
+          const sc = Math.min(34 / Math.max(1, iw), 34 / Math.max(1, ih));
+          const dw = iw * sc;
+          const dh = ih * sc;
+          ctx.drawImage(stImg, sx + 4 + (34 - dw) / 2, lineY - 18 + (34 - dh) / 2, dw, dh);
+          if (tag) {
+            ctx.fillStyle = stColor;
+            ctx.fillText(tag, sx + 42, lineY + 3);
+          }
+          ctx.restore();
+          sx += boxW + 10;
+        } else {
+          const tag = `${st.label} · ${st.by}`;
+          ctx.font = `600 13px ${fontStack}`;
+          const tw = ctx.measureText(tag).width + 16;
+          if (sx + tw > W - padX && sx > textStartX) {
+            sx = textStartX;
+            lineY += 28;
+          }
+          ctx.strokeStyle = stColor;
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sx, lineY - 19, tw, 24);
+          ctx.fillStyle = stColor;
+          ctx.fillText(tag, sx + 8, lineY - 3);
+          sx += tw + 10;
+        }
       }
     }
 
@@ -629,6 +673,20 @@ export async function renderSheetToHighResPng(
   }
 
   const dataUrl = canvas.toDataURL('image/png');
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
+  let blob: Blob | null = null;
+  try {
+    const comma = dataUrl.indexOf(',');
+    if (comma >= 0) {
+      const b64 = dataUrl.slice(comma + 1);
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      blob = new Blob([bytes], { type: 'image/png' });
+    }
+  } catch {
+    blob = null;
+  }
   return { dataUrl, blob };
 }

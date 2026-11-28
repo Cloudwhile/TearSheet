@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import type { Block, PaperStock, SheetKind, TearSheet } from '@/types/sheet';
+import type { Block, PaperStock, SheetKind, StampMark, TearSheet } from '@/types/sheet';
 import { pencilDividerPath } from '@/lib/ink/seededInk';
 import {
   applyStylePatchToRange,
@@ -36,7 +36,8 @@ import {
 interface SheetCanvasProps {
   sheet: TearSheet;
   mode: 'owner' | 'collaborator';
-  ownerPersona?: { nickname: string; inkColor: string };
+  ownerPersona?: { clientId?: string; nickname: string; inkColor: string };
+  collaboratorPersona?: { clientId?: string; nickname: string };
   allowGuestAppend?: boolean;
   tearingAnim?: boolean;
   tearResetKey?: number;
@@ -47,7 +48,13 @@ interface SheetCanvasProps {
   onUpdateSheet?: (updater: (prev: TearSheet) => TearSheet) => void;
   onRequestTearShare?: () => void;
   onCollaboratorToggleTodo?: (blockId: string, checked: boolean) => void;
-  onCollaboratorStamp?: (blockId: string, label: string, color?: string) => void;
+  onCollaboratorStamp?: (
+    blockId: string,
+    label: string,
+    color?: string,
+    imageDataUrl?: string,
+  ) => void;
+  onCollaboratorRemoveStamp?: (blockId: string, stampId: string) => void;
   onCollaboratorAppendTodo?: (text: string) => void;
   onRequestAddPhoto?: () => void;
   onUndoableDelete?: (deletedBlock: Block) => void;
@@ -108,6 +115,7 @@ export function SheetCanvas({
   sheet,
   mode,
   ownerPersona,
+  collaboratorPersona,
   allowGuestAppend = false,
   tearingAnim = false,
   showStockSwitcher = true,
@@ -118,6 +126,7 @@ export function SheetCanvas({
   onRequestTearShare,
   onCollaboratorToggleTodo,
   onCollaboratorStamp,
+  onCollaboratorRemoveStamp,
   onCollaboratorAppendTodo,
   onRequestAddPhoto,
   onUndoableDelete,
@@ -544,16 +553,23 @@ export function SheetCanvas({
     }
   };
 
-  const handleStampBlock = (blockId: string, label: string, color = '#c2412d') => {
+  const handleStampBlock = (
+    blockId: string,
+    label: string,
+    color = '#c2412d',
+    imageDataUrl?: string,
+  ) => {
     if (mode === 'collaborator') {
-      onCollaboratorStamp?.(blockId, label, color);
+      onCollaboratorStamp?.(blockId, label, color, imageDataUrl);
       return;
     }
-    const newStamp = {
-      id: `stm_${Date.now().toString(36)}`,
+    const newStamp: StampMark = {
+      id: `stm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       label,
       by: ownerNick,
+      byClientId: ownerPersona?.clientId,
       inkColor: color,
+      imageDataUrl,
       seedOffset: (Date.now() % 89) + 1,
       at: Date.now(),
     };
@@ -576,12 +592,64 @@ export function SheetCanvas({
           type: 'add_stamp',
           blockId,
           stamp: newStamp,
-          actor: { nickname: ownerNick, inkColor: color },
+          actor: {
+            clientId: ownerPersona?.clientId,
+            nickname: ownerNick,
+            inkColor: ownerInk,
+          },
         },
         { ownerToken: sheet.shareMeta.ownerToken },
       ).catch(() => {});
     }
   };
+
+  const handleRemoveStampBlock = (blockId: string, stampId: string) => {
+    if (mode === 'collaborator') {
+      onCollaboratorRemoveStamp?.(blockId, stampId);
+      return;
+    }
+    setLiveStatus('已撤回印章');
+    onUpdateSheet?.((prev) => ({
+      ...prev,
+      updatedAt: Date.now(),
+      blocks: prev.blocks.map((b) =>
+        b.id === blockId
+          ? {
+              ...b,
+              stamps: (b.stamps ?? []).filter((s) => s.id !== stampId),
+            }
+          : b,
+      ),
+    }));
+    if (sheet.shareMeta?.shortId && sheet.stock !== 'confidential_kraft') {
+      void postRelayShareOp(
+        sheet.shareMeta.shortId,
+        {
+          type: 'remove_stamp',
+          blockId,
+          stampId,
+          actor: {
+            clientId: ownerPersona?.clientId,
+            nickname: ownerNick,
+            inkColor: ownerInk,
+          },
+        },
+        { ownerToken: sheet.shareMeta.ownerToken },
+      ).catch(() => {});
+    }
+  };
+
+  const canRemoveStampForRow = useCallback(
+    (st: StampMark): boolean => {
+      if (editable) return true;
+      const cId = collaboratorPersona?.clientId?.trim();
+      const cNick = collaboratorPersona?.nickname?.trim();
+      if (cId && st.byClientId && st.byClientId === cId) return true;
+      if (!st.byClientId && cNick && st.by === cNick) return true;
+      return false;
+    },
+    [collaboratorPersona?.clientId, collaboratorPersona?.nickname, editable],
+  );
 
   const submitAddEntry = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1149,7 +1217,11 @@ export function SheetCanvas({
                     }
                   : undefined
               }
-              onStamp={(label, color) => handleStampBlock(block.id, label, color)}
+              onStamp={(label, color, imageDataUrl) =>
+                handleStampBlock(block.id, label, color, imageDataUrl)
+              }
+              canRemoveStamp={canRemoveStampForRow}
+              onRemoveStamp={(stampId) => handleRemoveStampBlock(block.id, stampId)}
               onEditPlainText={(newTxt) =>
                 onUpdateSheet?.((prev) => ({
                   ...prev,

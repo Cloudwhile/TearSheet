@@ -5,8 +5,10 @@ export interface StationeryPersona {
 }
 
 export interface CustomStampPreset {
+  id?: string;
   label: string;
   color: string;
+  imageDataUrl?: string;
 }
 
 const PERSONA_KEY = 'tearsheet_stationery_persona_v1';
@@ -81,25 +83,59 @@ export function loadSavedCustomStamps(): CustomStampPreset[] {
     return parsed.filter(
       (item) =>
         item &&
-        typeof item.label === 'string' &&
-        item.label.trim().length > 0 &&
         typeof item.color === 'string' &&
-        /^#[0-9a-fA-F]{3,6}$/.test(item.color),
+        /^#[0-9a-fA-F]{3,6}$/.test(item.color) &&
+        ((typeof item.label === 'string' && item.label.trim().length > 0) ||
+          (typeof item.imageDataUrl === 'string' &&
+            item.imageDataUrl.startsWith('data:image/'))),
     );
   } catch {
     return [];
   }
 }
 
-export function rememberCustomStamp(label: string, color: string): CustomStampPreset[] {
+export function rememberCustomStamp(
+  label: string,
+  color: string,
+  imageDataUrl?: string,
+): CustomStampPreset[] {
   const cleaned = label.trim().slice(0, 8);
-  if (!cleaned) return loadSavedCustomStamps();
+  const safeImg =
+    imageDataUrl && imageDataUrl.startsWith('data:image/') && imageDataUrl.length <= 131072
+      ? imageDataUrl
+      : undefined;
+  if (!cleaned && !safeImg) return loadSavedCustomStamps();
   const safeColor = /^#[0-9a-fA-F]{3,6}$/.test(color) ? color : '#c2412d';
-  const isBuiltin = STAMP_PRESETS.some(
-    (p) => p.label === cleaned && p.color.toLowerCase() === safeColor.toLowerCase(),
+  const isBuiltin =
+    !safeImg &&
+    STAMP_PRESETS.some(
+      (p) => p.label === cleaned && p.color.toLowerCase() === safeColor.toLowerCase(),
+    );
+  const id = `cst_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+  const existing = loadSavedCustomStamps().filter((p) =>
+    safeImg ? p.imageDataUrl !== safeImg || p.label !== cleaned : p.label !== cleaned || Boolean(p.imageDataUrl),
   );
-  const existing = loadSavedCustomStamps().filter((p) => p.label !== cleaned);
-  const next = isBuiltin ? existing : [{ label: cleaned, color: safeColor }, ...existing].slice(0, 6);
+  const next = isBuiltin
+    ? existing
+    : [{ id, label: cleaned, color: safeColor, imageDataUrl: safeImg }, ...existing].slice(0, 8);
+  try {
+    localStorage.setItem(CUSTOM_STAMPS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
+
+export function removeSavedCustomStamp(target: CustomStampPreset): CustomStampPreset[] {
+  const next = loadSavedCustomStamps().filter(
+    (p) =>
+      !(
+        (target.id && p.id === target.id) ||
+        (p.label === target.label &&
+          p.color === target.color &&
+          (p.imageDataUrl ?? '') === (target.imageDataUrl ?? ''))
+      ),
+  );
   try {
     localStorage.setItem(CUSTOM_STAMPS_KEY, JSON.stringify(next));
   } catch {

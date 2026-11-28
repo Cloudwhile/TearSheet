@@ -12,6 +12,7 @@ import android.widget.RemoteViews;
 
 import app.tearsheet.memo.MainActivity;
 import app.tearsheet.memo.R;
+import app.tearsheet.memo.plugins.TearSheetNativePlugin;
 
 /**
  * Paper-styled Android Home Screen AppWidgetProvider.
@@ -22,6 +23,7 @@ import app.tearsheet.memo.R;
 public class TearSheetWidgetProvider extends AppWidgetProvider {
 
     public static final String ACTION_TOGGLE_TODO = "app.tearsheet.memo.ACTION_TOGGLE_WIDGET_TODO";
+    public static final String ACTION_WIDGET_PINNED = "app.tearsheet.memo.ACTION_WIDGET_PINNED";
     public static final String EXTRA_BLOCK_ID = "extra_block_id";
 
     @Override
@@ -34,7 +36,14 @@ public class TearSheetWidgetProvider extends AppWidgetProvider {
     @Override
     public void onReceive(Context context, Intent intent) {
         super.onReceive(context, intent);
-        if (intent != null && ACTION_TOGGLE_TODO.equals(intent.getAction())) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (ACTION_WIDGET_PINNED.equals(action)) {
+            refreshAllWidgets(context);
+            TearSheetNativePlugin.onWidgetPinned();
+            return;
+        }
+        if (ACTION_TOGGLE_TODO.equals(action)) {
             final String blockId = intent.getStringExtra(EXTRA_BLOCK_ID);
             final PendingResult pendingResult = goAsync();
             new Thread(() -> {
@@ -49,6 +58,30 @@ public class TearSheetWidgetProvider extends AppWidgetProvider {
                 }
             }).start();
         }
+    }
+
+    public static RemoteViews buildPreviewRemoteViews(Context context) {
+        Context appCtx = context.getApplicationContext();
+        RemoteViews preview = new RemoteViews(appCtx.getPackageName(), R.layout.widget_tearsheet_preview);
+        preview.setTextViewText(R.id.preview_title, WidgetSheetStore.getSheetTitle(appCtx));
+        preview.setTextViewText(R.id.preview_stamp, WidgetSheetStore.getStampBadge(appCtx));
+        preview.setTextViewText(R.id.preview_subtitle, WidgetSheetStore.getProgressSummary(appCtx));
+        java.util.List<WidgetSheetStore.TodoRow> rows = WidgetSheetStore.getTodoRows(appCtx);
+        if (rows.size() >= 1) {
+            WidgetSheetStore.TodoRow r1 = rows.get(0);
+            preview.setImageViewResource(R.id.preview_row1_icon, r1.checked ? R.drawable.ic_ll_check_on : R.drawable.ic_ll_check_off);
+            preview.setTextViewText(R.id.preview_row1_text, r1.text);
+        } else {
+            preview.setViewVisibility(R.id.preview_row1, android.view.View.GONE);
+        }
+        if (rows.size() >= 2) {
+            WidgetSheetStore.TodoRow r2 = rows.get(1);
+            preview.setImageViewResource(R.id.preview_row2_icon, r2.checked ? R.drawable.ic_ll_check_on : R.drawable.ic_ll_check_off);
+            preview.setTextViewText(R.id.preview_row2_text, r2.text);
+        } else {
+            preview.setViewVisibility(R.id.preview_row2, android.view.View.GONE);
+        }
+        return preview;
     }
 
     public static void refreshAllWidgets(Context context) {

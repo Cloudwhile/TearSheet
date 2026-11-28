@@ -76,6 +76,7 @@ interface MobileBinderWorkspaceProps {
   onTriggerTearShare: () => void;
   onReattachClip?: () => void;
   onTogglePinWidget: () => void;
+  onRequestAddWidget?: () => void;
   onQuickAppendTodoToActive: (text: string) => void;
   onUpdateActiveSheet: (updater: (prev: TearSheet) => TearSheet) => void;
   onRequestAddPhoto: () => void;
@@ -120,6 +121,7 @@ export function MobileBinderWorkspace({
   onTriggerTearShare,
   onReattachClip,
   onTogglePinWidget,
+  onRequestAddWidget,
   onQuickAppendTodoToActive,
   onUpdateActiveSheet,
   onRequestAddPhoto,
@@ -511,17 +513,33 @@ export function MobileBinderWorkspace({
                 seed="mobile-detail-topbar"
                 className="flex items-center justify-between gap-2 px-3 pt-2 pb-2.5"
               >
-                <Button
-                  type="button"
-                  variant={activeSheet.pinnedToWidget ? 'secondary' : 'outline'}
-                  size="sm"
-                  seed="detail-pin-widget"
-                  onClick={onTogglePinWidget}
-                  className="min-h-9 px-2.5 text-xs sm:text-sm"
-                >
-                  <Icon name="pin" size={14} />
-                  {activeSheet.pinnedToWidget ? '已钉小组件' : '钉到桌面'}
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant={activeSheet.pinnedToWidget ? 'secondary' : 'outline'}
+                    size="sm"
+                    seed="detail-pin-widget"
+                    onClick={onTogglePinWidget}
+                    className="min-h-9 px-2.5 text-xs sm:text-sm"
+                  >
+                    <Icon name="pin" size={14} />
+                    {activeSheet.pinnedToWidget ? '已钉小组件' : '钉到桌面'}
+                  </Button>
+                  {activeSheet.pinnedToWidget && onRequestAddWidget && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      seed="detail-add-widget-launcher"
+                      onClick={onRequestAddWidget}
+                      title="向手机桌面请求添加落纸小组件"
+                      className="min-h-9 px-2 text-xs text-ink-you"
+                    >
+                      <Icon name="plus" size={13} />
+                      添加组件
+                    </Button>
+                  )}
+                </div>
 
                 <div className="flex items-center gap-1.5">
                   {Boolean(activeSheet.tornAt || activeSheet.shareMeta) &&

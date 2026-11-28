@@ -18,7 +18,11 @@ import {
   getPublicServerOrigin,
   saveConfiguredServerOrigin,
 } from '@/lib/native/backendOrigin';
-import { shareImageNatively } from '@/lib/native/nativeBridge';
+import {
+  saveImageToAndroidGallery,
+  shareImageNatively,
+  triggerBrowserBlobDownload,
+} from '@/lib/native/nativeBridge';
 import {
   destroyRelaySheet,
   formatRemainingRelayDuration,
@@ -75,6 +79,8 @@ export function TearShareModal({
   const [copied, setCopied] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [exportedUrl, setExportedUrl] = useState<string | null>(null);
+  const [exportedBlob, setExportedBlob] = useState<Blob | null>(null);
+  const [savedGalleryHint, setSavedGalleryHint] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [serverOriginDraft, setServerOriginDraft] = useState<string>(() =>
@@ -83,12 +89,15 @@ export function TearShareModal({
   const isNativeApp = Capacitor.isNativePlatform();
 
   const qrWrapRef = useRef<HTMLDivElement | null>(null);
+  const previewCardRef = useRef<HTMLDivElement | null>(null);
   const confidential = isConfidentialSheet(sheet);
   const activeShare = sheet.shareMeta;
 
   useEffect(() => {
     if (open) {
       setServerOriginDraft(getPublicServerOrigin());
+    } else {
+      setSavedGalleryHint(null);
     }
   }, [open]);
 
@@ -196,21 +205,40 @@ export function TearShareModal({
     }
   };
 
+  const exportFileName = `落纸_${(sheet.title.trim() || '便签').slice(0, 16)}_${sheet.seed}.png`;
+
+  const saveDataUrlLocally = async (dataUrl: string, blob: Blob | null) => {
+    if (isNativeApp) {
+      const res = await saveImageToAndroidGallery(dataUrl, exportFileName);
+      if (res.saved) {
+        setSavedGalleryHint('已保存到手机相册（Pictures/TearSheet）');
+      } else if (res.permissionDenied) {
+        setErrorMsg('未授予本地存储权限，请允许权限后再试');
+      } else {
+        setErrorMsg(res.error || '保存到手机相册失败');
+      }
+      return;
+    }
+    triggerBrowserBlobDownload(dataUrl, blob, exportFileName);
+    setSavedGalleryHint('已下载到本地，也可右键保存预览图');
+  };
+
   const handleExportLongPng = async () => {
     setErrorMsg(null);
+    setSavedGalleryHint(null);
     setBusyExport(true);
     try {
       const qrCanvas = qrWrapRef.current?.querySelector('canvas') ?? null;
-      const { dataUrl } = await renderSheetToHighResPng(stripSheetForShare(sheet), {
+      const { dataUrl, blob } = await renderSheetToHighResPng(stripSheetForShare(sheet), {
         qrCanvas: activeShare ? qrCanvas : null,
         dpr: 3,
       });
       setExportedUrl(dataUrl);
-
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `落纸_${sheet.title.slice(0, 16)}_${sheet.seed}.png`;
-      link.click();
+      setExportedBlob(blob);
+      await saveDataUrlLocally(dataUrl, blob);
+      requestAnimationFrame(() => {
+        previewCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : '长图生成失败');
     } finally {
@@ -604,34 +632,65 @@ export function TearShareModal({
           </div>
 
           {exportedUrl && (
-            <div className="mt-3 space-y-2 bg-desk/35 p-2.5 text-center">
+            <div
+              ref={previewCardRef}
+              className="mt-3 flex items-center gap-3 rounded-xs bg-desk/35 p-2.5 text-left"
+            >
               <img
                 src={exportedUrl}
                 alt="生成的便签长图预览"
-                className="mx-auto max-h-52 object-contain shadow-paper"
+                className="h-24 w-16 shrink-0 rounded-2xs bg-paper object-contain shadow-xs"
               />
-              {isNativeApp ? (
-                <div className="flex justify-center pt-1">
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    seed="native-share-png-btn"
-                    onClick={() =>
-                      void shareImageNatively(
-                        exportedUrl,
-                        `落纸_${sheet.title.slice(0, 16)}_${sheet.seed}.png`,
-                        `分享落纸 · ${sheet.title.slice(0, 16)}`,
-                      )
-                    }
-                  >
-                    <Icon name="arrow-up-right" size={14} />
-                    发送长图给好友
-                  </Button>
-                </div>
-              ) : (
-                <p className="mt-1 text-xs text-ink-muted">已开始下载，也可长按或右键保存上方图片</p>
-              )}
+              <div className="min-w-0 flex-1 space-y-2">
+                {savedGalleryHint && (
+                  <p role="status" className="text-xs font-bold text-green">
+                    ✓ {savedGalleryHint}
+                  </p>
+                )}
+                {isNativeApp ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      seed="native-save-gallery-btn"
+                      onClick={() => void saveDataUrlLocally(exportedUrl, exportedBlob)}
+                    >
+                      <Icon name="download" size={13} />
+                      保存到相册
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      seed="native-share-png-btn"
+                      onClick={() =>
+                        void shareImageNatively(
+                          exportedUrl,
+                          exportFileName,
+                          `分享落纸 · ${(sheet.title.trim() || '便签').slice(0, 16)}`,
+                        )
+                      }
+                    >
+                      <Icon name="arrow-up-right" size={13} />
+                      发送给好友
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      seed="web-redownload-png-btn"
+                      onClick={() => void saveDataUrlLocally(exportedUrl, exportedBlob)}
+                    >
+                      <Icon name="download" size={13} />
+                      保存到本地
+                    </Button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </Paper>

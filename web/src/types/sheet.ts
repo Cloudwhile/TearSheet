@@ -105,7 +105,9 @@ export interface StampMark {
   id: string;
   label: string;
   by: string;
+  byClientId?: string;
   inkColor: string;
+  imageDataUrl?: string;
   seedOffset: number;
   at: number;
 }
@@ -183,6 +185,7 @@ export interface ShareOp {
   stampId?: string;
   todoText?: string;
   actor: {
+    clientId?: string;
     nickname: string;
     inkColor: string;
   };

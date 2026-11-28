@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { QRCodeCanvas } from 'qrcode.react';
 import type { PenPresence, ShareOp, TearSheet, WSOutboundEvent } from '@/types/sheet';
 import {
   getOrCreatePersona,
   loadSavedCustomStamps,
   savePersona,
+  STAMP_PRESETS,
   type CustomStampPreset,
   type StationeryPersona,
 } from '@/lib/collab/persona';
@@ -23,6 +25,10 @@ import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { CustomStampBar } from '@/components/sheet/CustomStampBar';
 import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
 import { getApiBaseUrl, getPublicServerOrigin } from '@/lib/native/backendOrigin';
+import {
+  saveImageToAndroidGallery,
+  triggerBrowserBlobDownload,
+} from '@/lib/native/nativeBridge';
 import { formatRemainingRelayDuration } from '@/lib/relay/relayClient';
 
 const UNLOCKED_PWDS_STORAGE_KEY = 'tearsheet_unlocked_share_pwds_v1';
@@ -265,6 +271,7 @@ export function CollabSheetPage({
           .toString(36)
           .slice(2, 6)}`,
         actor: {
+          clientId: persona.clientId,
           nickname: persona.nickname,
           inkColor: persona.inkColor,
         },
@@ -319,33 +326,63 @@ export function CollabSheetPage({
     }
   };
 
+  const [collabNotice, setCollabNotice] = useState<string | null>(null);
+  useEffect(() => {
+    if (!collabNotice) return;
+    const t = setTimeout(() => setCollabNotice(null), 3200);
+    return () => clearTimeout(t);
+  }, [collabNotice]);
+
   const handleDownloadSnapshot = async () => {
     if (!sheet) return;
-    const { dataUrl } = await renderSheetToHighResPng(sheet, { dpr: 3 });
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `落纸协作单_${sheet.title.slice(0, 14)}.png`;
-    a.click();
+    const { dataUrl, blob } = await renderSheetToHighResPng(sheet, { dpr: 3 });
+    const fileName = `落纸协作单_${(sheet.title.trim() || '便签').slice(0, 14)}.png`;
+    if (Capacitor.isNativePlatform()) {
+      const res = await saveImageToAndroidGallery(dataUrl, fileName);
+      if (res.saved) {
+        setCollabNotice('已保存长图到手机相册（Pictures/TearSheet）');
+      } else if (res.permissionDenied) {
+        setCollabNotice('未授予存储权限，请允许本地存储权限后再试');
+      } else {
+        setCollabNotice(res.error || '保存长图失败');
+      }
+      return;
+    }
+    triggerBrowserBlobDownload(dataUrl, blob, fileName);
+    setCollabNotice('已开始下载协作单长图');
   };
 
-  const stampFirstOpenTodo = (label: string, inkColor: string) => {
+  const stampFirstOpenTodo = (label: string, inkColor: string, imageDataUrl?: string) => {
     if (!sheet) return;
     const target =
       sheet.blocks.find((b) => b.type === 'todo' && !b.checked) ??
       sheet.blocks.find((b) => b.type === 'todo') ??
       sheet.blocks[0];
     if (!target) return;
+    const newStamp = {
+      id: `stm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      label,
+      by: persona.nickname,
+      byClientId: persona.clientId,
+      inkColor,
+      imageDataUrl,
+      seedOffset: (Date.now() % 83) + 1,
+      at: Date.now(),
+    };
+    setSheet((prev) =>
+      prev
+        ? {
+            ...prev,
+            blocks: prev.blocks.map((b) =>
+              b.id === target.id ? { ...b, stamps: [...(b.stamps ?? []), newStamp] } : b,
+            ),
+          }
+        : prev,
+    );
     void dispatchOp({
       type: 'add_stamp',
       blockId: target.id,
-      stamp: {
-        id: `stm_${Date.now().toString(36)}`,
-        label,
-        by: persona.nickname,
-        inkColor,
-        seedOffset: (Date.now() % 83) + 1,
-        at: Date.now(),
-      },
+      stamp: newStamp,
     });
   };
 
@@ -602,27 +639,86 @@ export function CollabSheetPage({
           </Paper>
         ) : (
           <StampSurface max={8} className="mx-auto max-w-2xl overflow-x-clip">
+            {collabNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="pointer-events-none fixed inset-x-3 top-[max(0.75rem,env(safe-area-inset-top))] z-50 mx-auto max-w-md animate-pop"
+              >
+                <Paper
+                  stock="sticky-green"
+                  rules="none"
+                  shadow="lift"
+                  tilt={0.12}
+                  seed="collab-toast"
+                  className="pointer-events-auto flex items-center justify-between gap-2 px-3.5 py-2 font-hand text-sm font-bold text-ink"
+                >
+                  <span>{collabNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCollabNotice(null)}
+                    className="cursor-pointer px-1 text-xs text-ink-soft"
+                  >
+                    ×
+                  </button>
+                </Paper>
+              </div>
+            )}
+
             <SheetCanvas
               sheet={sheet}
               mode="collaborator"
+              collaboratorPersona={persona}
               allowGuestAppend={allowGuestAppend}
               onCollaboratorToggleTodo={(blockId, checked) =>
                 dispatchOp({ type: 'toggle_todo', blockId, checked })
               }
-              onCollaboratorStamp={(blockId, label, color) =>
-                dispatchOp({
+              onCollaboratorStamp={(blockId, label, color, imageDataUrl) => {
+                const newStamp = {
+                  id: `stm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+                  label,
+                  by: persona.nickname,
+                  byClientId: persona.clientId,
+                  inkColor: color ?? persona.inkColor,
+                  imageDataUrl,
+                  seedOffset: (Date.now() % 83) + 1,
+                  at: Date.now(),
+                };
+                setSheet((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        blocks: prev.blocks.map((b) =>
+                          b.id === blockId ? { ...b, stamps: [...(b.stamps ?? []), newStamp] } : b,
+                        ),
+                      }
+                    : prev,
+                );
+                void dispatchOp({
                   type: 'add_stamp',
                   blockId,
-                  stamp: {
-                    id: `stm_${Date.now().toString(36)}`,
-                    label,
-                    by: persona.nickname,
-                    inkColor: color ?? persona.inkColor,
-                    seedOffset: (Date.now() % 83) + 1,
-                    at: Date.now(),
-                  },
-                })
-              }
+                  stamp: newStamp,
+                });
+              }}
+              onCollaboratorRemoveStamp={(blockId, stampId) => {
+                setSheet((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        blocks: prev.blocks.map((b) =>
+                          b.id === blockId
+                            ? { ...b, stamps: (b.stamps ?? []).filter((s) => s.id !== stampId) }
+                            : b,
+                        ),
+                      }
+                    : prev,
+                );
+                void dispatchOp({
+                  type: 'remove_stamp',
+                  blockId,
+                  stampId,
+                });
+              }}
               onCollaboratorAppendTodo={(todoText) =>
                 dispatchOp({
                   type: 'append_todo',
@@ -631,7 +727,7 @@ export function CollabSheetPage({
               }
             />
 
-            {/* Wooden Rubber Stamp Rack + Custom Stamp Text & Color Creator */}
+            {/* Wooden Rubber Stamp Rack + Custom Stamp Text / Image / Color Creator */}
             <Paper
               stock="pad"
               rules="none"
@@ -642,78 +738,51 @@ export function CollabSheetPage({
             >
               <div className="flex flex-wrap items-center justify-between gap-1 font-hand text-xs text-ink-soft">
                 <span className="font-bold text-ink">互动印章台</span>
-                <span>轻点木章或自定印章文字与颜色</span>
+                <span>轻点木章，或自定义文字与图片盖章（已盖印章点右上角 × 可撤回）</span>
               </div>
 
               <div className="grid grid-cols-2 place-items-center gap-x-2 gap-y-1 pt-1 sm:flex sm:flex-wrap sm:items-end sm:justify-around">
-                <StampButton
-                  text="我来买"
-                  sub={persona.nickname}
-                  shape="rect"
-                  ink="red"
-                  w={104}
-                  h={40}
-                  place={{ x: 0.72, y: 0.28 }}
-                  seed={`wood-1:${shortId}`}
-                  onStamp={() => stampFirstOpenTodo('我来买', '#c2412d')}
-                >
-                  我来买
-                </StampButton>
-
-                <StampButton
-                  text="已买好"
-                  sub={persona.nickname}
-                  shape="round"
-                  ink="green"
-                  size={70}
-                  place={{ x: 0.72, y: 0.46 }}
-                  seed={`wood-2:${shortId}`}
-                  onStamp={() => stampFirstOpenTodo('已买好', '#3b7a4b')}
-                >
-                  已买好
-                </StampButton>
-
-                <StampButton
-                  text="已收到"
-                  sub={persona.nickname}
-                  shape="rect"
-                  ink="ink-you"
-                  w={104}
-                  h={40}
-                  place={{ x: 0.7, y: 0.62 }}
-                  seed={`wood-3:${shortId}`}
-                  onStamp={() => stampFirstOpenTodo('已收到', '#2c4f9e')}
-                >
-                  已收到
-                </StampButton>
-
-                <StampButton
-                  text="存疑"
-                  sub={persona.nickname}
-                  shape="burst"
-                  ink="ink"
-                  size={68}
-                  place={{ x: 0.68, y: 0.76 }}
-                  seed={`wood-4:${shortId}`}
-                  onStamp={() => stampFirstOpenTodo('存疑', '#2a2420')}
-                >
-                  存疑
-                </StampButton>
+                {STAMP_PRESETS.map((preset, idx) => (
+                  <StampButton
+                    key={`wood-preset:${preset.label}`}
+                    text={preset.label}
+                    sub={persona.nickname}
+                    shape={idx === 1 ? 'round' : idx === 3 ? 'burst' : 'rect'}
+                    customColor={preset.color}
+                    disableSurfaceStrike
+                    w={idx === 1 || idx === 3 ? undefined : 104}
+                    h={idx === 1 || idx === 3 ? undefined : 40}
+                    size={idx === 1 ? 70 : idx === 3 ? 68 : undefined}
+                    seed={`wood-${idx + 1}:${shortId}`}
+                    onStamp={() => stampFirstOpenTodo(preset.label, preset.color)}
+                  >
+                    {preset.label}
+                  </StampButton>
+                ))}
 
                 {savedCustomStamps.slice(0, 4).map((custom, cIdx) => (
                   <StampButton
-                    key={`${custom.label}:${custom.color}`}
-                    text={custom.label}
+                    key={custom.id ?? `${custom.label}:${custom.color}:${cIdx}`}
+                    text={custom.label || '图片章'}
                     sub={persona.nickname}
                     shape="rect"
                     customColor={custom.color}
-                    w={Math.max(104, Array.from(custom.label).length * 18 + 30)}
+                    disableSurfaceStrike
+                    w={Math.max(108, Array.from(custom.label || '图片章').length * 18 + 34)}
                     h={40}
-                    place={{ x: 0.68, y: 0.35 + (cIdx % 3) * 0.16 }}
-                    seed={`wood-custom:${shortId}:${custom.label}`}
-                    onStamp={() => stampFirstOpenTodo(custom.label, custom.color)}
+                    seed={`wood-custom:${shortId}:${custom.id ?? custom.label}`}
+                    onStamp={() =>
+                      stampFirstOpenTodo(custom.label, custom.color, custom.imageDataUrl)
+                    }
                   >
-                    {custom.label}
+                    {custom.imageDataUrl && (
+                      <img
+                        src={custom.imageDataUrl}
+                        alt=""
+                        className="mr-1.5 size-5 rounded-2xs object-contain"
+                      />
+                    )}
+                    <span>{custom.label || '图片章'}</span>
                   </StampButton>
                 ))}
               </div>
@@ -722,9 +791,9 @@ export function CollabSheetPage({
                 <CustomStampBar
                   seed={`collab-custom:${shortId}`}
                   hideQuickButtons
-                  onApplyStamp={(label, color) => {
+                  onApplyStamp={(label, color, imageDataUrl) => {
                     setSavedCustomStamps(loadSavedCustomStamps());
-                    stampFirstOpenTodo(label, color);
+                    stampFirstOpenTodo(label, color, imageDataUrl);
                   }}
                 />
               </div>

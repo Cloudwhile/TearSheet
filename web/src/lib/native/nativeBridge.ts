@@ -25,7 +25,15 @@ export interface WidgetDeltaOp {
 export interface WidgetSyncResult {
   synced: boolean;
   placedCount?: number;
+  pinSupported?: boolean;
   pinRequested?: boolean;
+}
+
+export interface SaveGalleryResult {
+  saved: boolean;
+  path?: string;
+  permissionDenied?: boolean;
+  error?: string;
 }
 
 export interface AlarmNotificationActionPayload {
@@ -57,13 +65,19 @@ export interface TearSheetNativePluginContract {
     sheetJson: string;
     serverBaseUrl: string;
     requestPin?: boolean;
+    forceRequestPin?: boolean;
   }): Promise<WidgetSyncResult>;
+  requestPinHomeWidget(): Promise<WidgetSyncResult>;
   consumeWidgetLocalDeltas(): Promise<{ deltas: WidgetDeltaOp[] }>;
   shareExportedImage(options: {
     imageDataUrl: string;
     fileName?: string;
     title?: string;
   }): Promise<{ shared: boolean }>;
+  saveImageToGallery(options: {
+    imageDataUrl: string;
+    fileName?: string;
+  }): Promise<SaveGalleryResult>;
   ensureNotificationPermission(): Promise<{ granted: boolean }>;
   startAlarmNotification(options: {
     alarmKey: string;
@@ -93,6 +107,10 @@ export interface TearSheetNativePluginContract {
     eventName: 'apkUpdateProgress',
     listenerFunc: (payload: ApkUpdateProgressPayload) => void,
   ): Promise<{ remove: () => Promise<void> }>;
+  addListener(
+    eventName: 'widgetPinned',
+    listenerFunc: (payload: { pinned: boolean }) => void,
+  ): Promise<{ remove: () => Promise<void> }>;
 }
 
 export const TearSheetNative = registerPlugin<TearSheetNativePluginContract>('TearSheetNative');
@@ -121,6 +139,7 @@ export async function pushSheetToAndroidWidget(
   sheet: TearSheet | null,
   serverBaseUrl = '',
   requestPin = false,
+  forceRequestPin = false,
 ): Promise<WidgetSyncResult> {
   if (!Capacitor.isNativePlatform()) return { synced: false };
   try {
@@ -129,6 +148,7 @@ export async function pushSheetToAndroidWidget(
         sheetJson: '',
         serverBaseUrl,
         requestPin: false,
+        forceRequestPin: false,
       });
     }
     const safeForWidget: TearSheet = {
@@ -149,14 +169,31 @@ export async function pushSheetToAndroidWidget(
       sheetJson: JSON.stringify(safeForWidget),
       serverBaseUrl,
       requestPin,
+      forceRequestPin,
     });
     return {
       synced: Boolean(res?.synced),
       placedCount: res?.placedCount ?? 0,
+      pinSupported: res?.pinSupported,
       pinRequested: Boolean(res?.pinRequested),
     };
   } catch {
     return { synced: false };
+  }
+}
+
+export async function requestPinAndroidHomeWidget(): Promise<WidgetSyncResult> {
+  if (!Capacitor.isNativePlatform()) return { synced: false, pinSupported: false, pinRequested: false };
+  try {
+    const res = await TearSheetNative.requestPinHomeWidget();
+    return {
+      synced: Boolean(res?.synced),
+      placedCount: res?.placedCount ?? 0,
+      pinSupported: res?.pinSupported,
+      pinRequested: Boolean(res?.pinRequested),
+    };
+  } catch {
+    return { synced: false, pinSupported: false, pinRequested: false };
   }
 }
 
@@ -186,6 +223,54 @@ export async function shareImageNatively(
   } catch {
     return false;
   }
+}
+
+export async function saveImageToAndroidGallery(
+  imageDataUrl: string,
+  fileName: string,
+): Promise<SaveGalleryResult> {
+  if (!Capacitor.isNativePlatform()) {
+    return { saved: false, error: '当前非安卓客户端环境' };
+  }
+  try {
+    const res = await TearSheetNative.saveImageToGallery({ imageDataUrl, fileName });
+    return {
+      saved: Boolean(res?.saved),
+      path: res?.path,
+      permissionDenied: Boolean(res?.permissionDenied),
+      error: res?.error,
+    };
+  } catch (err) {
+    return {
+      saved: false,
+      error: err instanceof Error ? err.message : '保存到本地相册失败',
+    };
+  }
+}
+
+export function triggerBrowserBlobDownload(
+  dataUrl: string,
+  blob: Blob | null,
+  fileName: string,
+): void {
+  const safeName = fileName.endsWith('.png') ? fileName : `${fileName}.png`;
+  if (blob && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = safeName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 8000);
+    return;
+  }
+  const link = document.createElement('a');
+  link.href = dataUrl;
+  link.download = safeName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
 }
 
 export async function ensureAndroidNotificationPermission(): Promise<boolean> {
