@@ -114,6 +114,34 @@ dialog::backdrop {
   background: rgba(26, 21, 16, 0.54);
 }
 
+/* Custom Workspace Desk Background Image & Veil */
+html[data-has-custom-desk-bg='true'] .ll-desk::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: var(--ts-desk-bg-image);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(var(--ts-desk-bg-blur, 0px));
+  transform: scale(1.03);
+}
+
+html[data-has-custom-desk-bg='true'] .ll-desk::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: color-mix(
+    in oklab,
+    var(--ll-desk) calc(var(--ts-desk-bg-veil, 0.18) * 100%),
+    transparent
+  );
+}
+
 .SwipeableList {
   list-style: none;
   padding: 0;

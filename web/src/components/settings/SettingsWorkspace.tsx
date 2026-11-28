@@ -13,9 +13,19 @@ import {
 import {
   type ApkUpdateProgressPayload,
   ensureAndroidNotificationPermission,
+  pickNativeImageForApp,
   startAndroidAlarmNotification,
 } from '@/lib/native/nativeBridge';
+import { sanitizeImageToWebP } from '@/lib/privacy/imageSanitizer';
 import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
+import {
+  DEFAULT_WORKSPACE_BG_COLOR,
+  getDefaultWorkspaceAppearance,
+  loadWorkspaceAppearance,
+  saveWorkspaceAppearance,
+  WORKSPACE_BG_PRESETS,
+  type WorkspaceAppearance,
+} from '@/lib/theme/workspaceTheme';
 import {
   getConfiguredServerOrigin,
   probeRelayServerHealth,
@@ -58,6 +68,7 @@ import { Icon } from '@/components/ui/icon';
 
 export type SettingsSubPage =
   | 'hub'
+  | 'appearance'
   | 'profile'
   | 'server'
   | 'reminder'
@@ -115,6 +126,8 @@ export function SettingsWorkspace({
   onClearAllSheets,
   onOpenShareLink,
 }: SettingsWorkspaceProps) {
+  const appearanceHeadingId = useId();
+  const deskCustomColorId = useId();
   const profileHeadingId = useId();
   const nicknameInputId = useId();
   const serverHeadingId = useId();
@@ -128,6 +141,68 @@ export function SettingsWorkspace({
   const modelInputId = useId();
   const apiKeyInputId = useId();
   const wordsInputId = useId();
+
+  const [appearanceDraft, setAppearanceDraft] = useState<WorkspaceAppearance>(() =>
+    loadWorkspaceAppearance(),
+  );
+  const [busyDeskBg, setBusyDeskBg] = useState(false);
+  const [deskBgFeedback, setDeskBgFeedback] = useState<string | null>(null);
+  const deskBgFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const applyAndSaveAppearance = useCallback((next: WorkspaceAppearance, toast?: string) => {
+    const saved = saveWorkspaceAppearance(next);
+    setAppearanceDraft(saved);
+    if (toast) {
+      setDeskBgFeedback(toast);
+    }
+  }, []);
+
+  const triggerPickDeskBgImage = async () => {
+    setDeskBgFeedback(null);
+    if (Capacitor.isNativePlatform()) {
+      setBusyDeskBg(true);
+      try {
+        const picked = await pickNativeImageForApp({ maxEdge: 1440, preserveAlpha: false });
+        if (picked?.cancelled) return;
+        if (picked?.picked && picked.dataUrl) {
+          const clean = await sanitizeImageToWebP(picked.dataUrl, 1440, 0.8);
+          applyAndSaveAppearance(
+            { ...appearanceDraft, bgImageDataUrl: clean.dataUrl },
+            '已更新自定义背景图片',
+          );
+          return;
+        }
+        if (picked?.error) {
+          setDeskBgFeedback(picked.error);
+          return;
+        }
+      } catch (err) {
+        setDeskBgFeedback(err instanceof Error ? err.message : '读取背景图片失败');
+      } finally {
+        setBusyDeskBg(false);
+      }
+    }
+    deskBgFileInputRef.current?.click();
+  };
+
+  const handleDeskBgFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setDeskBgFeedback(null);
+    setBusyDeskBg(true);
+    try {
+      const clean = await sanitizeImageToWebP(file, 1440, 0.8);
+      applyAndSaveAppearance(
+        { ...appearanceDraft, bgImageDataUrl: clean.dataUrl },
+        '已更新自定义背景图片',
+      );
+    } catch (err) {
+      setDeskBgFeedback(err instanceof Error ? err.message : '无法解析该图片，请换一张试试');
+    } finally {
+      setBusyDeskBg(false);
+    }
+  };
 
   const resolvedPersona = useMemo(() => personaProp ?? getOrCreatePersona(), [personaProp]);
   const [nickDraft, setNickDraft] = useState<string>(resolvedPersona.nickname);
@@ -414,10 +489,32 @@ export function SettingsWorkspace({
     title: string;
     desc: string;
     badge: string;
-    icon: 'pencil' | 'link' | 'bell' | 'bot' | 'lock' | 'shield-check' | 'archive' | 'info';
+    icon:
+      | 'palette'
+      | 'pencil'
+      | 'link'
+      | 'bell'
+      | 'bot'
+      | 'lock'
+      | 'shield-check'
+      | 'archive'
+      | 'info';
     stock: 'paper' | 'pad' | 'kraft' | 'graph' | 'slip';
     tilt: number;
   }> = [
+    {
+      id: 'appearance',
+      title: '外观与背景',
+      desc: '自由切换桌面背景颜色或添加自定义背景图片，打造顺眼的个人书写空间',
+      badge: appearanceDraft.bgImageDataUrl
+        ? '自定义背景图'
+        : WORKSPACE_BG_PRESETS.find(
+            (p) => p.color.toLowerCase() === appearanceDraft.bgColor.toLowerCase(),
+          )?.name ?? appearanceDraft.bgColor,
+      icon: 'palette',
+      stock: 'pad',
+      tilt: -0.22,
+    },
     {
       id: 'profile',
       title: '个人署名与墨水',
@@ -496,6 +593,14 @@ export function SettingsWorkspace({
 
   return (
     <div className="mx-auto w-full max-w-2xl space-y-4">
+      <input
+        ref={deskBgFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleDeskBgFileChange}
+        className="hidden"
+      />
+
       <Paper
         as="nav"
         aria-label="设置页导航"
@@ -605,6 +710,245 @@ export function SettingsWorkspace({
             </li>
           ))}
         </ul>
+      )}
+
+      {subPage === 'appearance' && (
+        <Paper
+          as="section"
+          stock="paper"
+          rules="pad"
+          edge={{ bottom: 'torn' }}
+          tape="top"
+          curl
+          shadow="paper"
+          tilt={-0.12}
+          seed="sheet-settings-appearance"
+          className="space-y-5 px-5 pt-7 pb-8 sm:px-8"
+        >
+          <header>
+            <h1
+              id={appearanceHeadingId}
+              tabIndex={-1}
+              className="flex items-center gap-2 font-script text-[1.75rem] leading-8 font-bold text-ink"
+            >
+              <Icon name="palette" size={21} className="text-marker" />
+              外观与背景
+            </h1>
+            <p className="mt-1 font-hand text-sm text-ink-soft">
+              自由更换全局书桌背景颜色或上传你喜欢的背景图片（如需为单张便签设置专属纸面背景，可在写便签页顶栏点击「纸面背景」）。
+            </p>
+          </header>
+
+          {deskBgFeedback && (
+            <Paper
+              stock="sticky-green"
+              rules="none"
+              shadow="slip"
+              tilt={false}
+              role="status"
+              className="px-3.5 py-2 font-hand text-xs font-bold text-ink"
+            >
+              {deskBgFeedback}
+            </Paper>
+          )}
+
+          <fieldset className="space-y-2.5">
+            <legend className="font-hand text-sm font-bold text-ink">
+              桌面背景颜色：
+            </legend>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {WORKSPACE_BG_PRESETS.map((preset) => {
+                const active =
+                  !appearanceDraft.bgImageDataUrl &&
+                  appearanceDraft.bgColor.toLowerCase() === preset.color.toLowerCase();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      applyAndSaveAppearance(
+                        { ...appearanceDraft, bgColor: preset.color },
+                        `已切换为「${preset.name}」背景色`,
+                      )
+                    }
+                    className={`flex cursor-pointer items-center gap-2.5 rounded-xs border px-3 py-2 text-left font-hand transition-transform active:scale-95 ${
+                      active
+                        ? 'border-ink bg-hi/65 font-bold text-ink'
+                        : 'border-line-soft bg-slip text-ink-soft hover:text-ink'
+                    }`}
+                  >
+                    <span
+                      style={{ backgroundColor: preset.color }}
+                      className="size-6 shrink-0 rounded-full border border-ink/25 shadow-2xs"
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-bold text-ink">
+                        {preset.name}
+                      </span>
+                      <span className="block truncate text-[11px] text-ink-muted">
+                        {preset.desc}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              <label
+                htmlFor={deskCustomColorId}
+                className="inline-flex min-h-9 cursor-pointer items-center gap-2 rounded-xs border border-pencil-mark bg-slip px-3 py-1.5 font-hand text-sm text-ink"
+              >
+                <input
+                  id={deskCustomColorId}
+                  type="color"
+                  value={appearanceDraft.bgColor}
+                  onChange={(e) =>
+                    applyAndSaveAppearance({ ...appearanceDraft, bgColor: e.target.value })
+                  }
+                  className="size-5 cursor-pointer border-0 bg-transparent p-0"
+                />
+                <span>自选任意背景色（{appearanceDraft.bgColor.toUpperCase()}）</span>
+              </label>
+
+              {(appearanceDraft.bgColor.toLowerCase() !== DEFAULT_WORKSPACE_BG_COLOR ||
+                Boolean(appearanceDraft.bgImageDataUrl)) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  seed="reset-desk-appearance"
+                  onClick={() =>
+                    applyAndSaveAppearance(
+                      getDefaultWorkspaceAppearance(),
+                      '已恢复默认青瓷亚麻背景',
+                    )
+                  }
+                  className="text-red"
+                >
+                  恢复默认背景
+                </Button>
+              )}
+            </div>
+          </fieldset>
+
+          <div className="space-y-3 border-t border-dashed border-line-soft pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-hand text-sm font-bold text-ink">自定义背景图片</h2>
+                <p className="font-hand text-xs text-ink-muted">
+                  支持从相册选取任意照片或壁纸作为应用背景（仅保存在本机，自动剥离定位信息）
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  disabled={busyDeskBg}
+                  seed="pick-desk-bg-img"
+                  onClick={() => void triggerPickDeskBgImage()}
+                >
+                  <Icon name="image" size={15} />
+                  {busyDeskBg
+                    ? '处理中…'
+                    : appearanceDraft.bgImageDataUrl
+                      ? '更换背景图片'
+                      : '添加背景图片'}
+                </Button>
+
+                {appearanceDraft.bgImageDataUrl && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    seed="remove-desk-bg-img"
+                    onClick={() =>
+                      applyAndSaveAppearance(
+                        { ...appearanceDraft, bgImageDataUrl: undefined },
+                        '已移除背景图片',
+                      )
+                    }
+                    className="text-red"
+                  >
+                    移除图片
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {appearanceDraft.bgImageDataUrl && (
+              <Paper
+                stock="slip"
+                rules="none"
+                shadow="slip"
+                tilt={false}
+                seed="desk-bg-img-controls"
+                className="space-y-3 p-3.5 font-hand text-xs"
+              >
+                <div className="relative h-28 w-full overflow-hidden rounded-xs border border-line-soft">
+                  <img
+                    src={appearanceDraft.bgImageDataUrl}
+                    alt="当前自定义背景预览"
+                    style={{ filter: `blur(${appearanceDraft.bgBlurPx}px)` }}
+                    className="h-full w-full scale-105 object-cover"
+                  />
+                  <div
+                    style={{
+                      backgroundColor: appearanceDraft.bgColor,
+                      opacity: appearanceDraft.bgVeilOpacity,
+                    }}
+                    className="pointer-events-none absolute inset-0"
+                  />
+                  <span className="absolute bottom-2 left-2 rounded-xs bg-paper/90 px-2 py-0.5 font-bold text-ink shadow-2xs">
+                    桌面效果预览
+                  </span>
+                </div>
+
+                <label className="flex items-center gap-3 text-ink-soft">
+                  <span className="w-24 shrink-0 font-bold text-ink">遮罩柔和度：</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={0.75}
+                    step={0.05}
+                    value={appearanceDraft.bgVeilOpacity}
+                    onChange={(e) =>
+                      applyAndSaveAppearance({
+                        ...appearanceDraft,
+                        bgVeilOpacity: Number(e.target.value),
+                      })
+                    }
+                    className="flex-1 cursor-pointer accent-marker"
+                  />
+                  <span className="w-10 text-right">
+                    {Math.round(appearanceDraft.bgVeilOpacity * 100)}%
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-3 text-ink-soft">
+                  <span className="w-24 shrink-0 font-bold text-ink">背景模糊度：</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={1}
+                    value={appearanceDraft.bgBlurPx}
+                    onChange={(e) =>
+                      applyAndSaveAppearance({
+                        ...appearanceDraft,
+                        bgBlurPx: Number(e.target.value),
+                      })
+                    }
+                    className="flex-1 cursor-pointer accent-marker"
+                  />
+                  <span className="w-10 text-right">{appearanceDraft.bgBlurPx}px</span>
+                </label>
+              </Paper>
+            )}
+          </div>
+        </Paper>
       )}
 
       {subPage === 'profile' && (

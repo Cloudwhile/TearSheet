@@ -102,6 +102,17 @@ export function BinderSheetItem({
     sheet.title.trim() || (sheet.sheetKind === 'memo' ? '无标题备忘录' : '无标题待办');
   const showTopBinderClip =
     !sheet.shareMeta && (isFrontMost || (variant === 'shelf' && isActive));
+  const customTintVars: React.CSSProperties | undefined =
+    !isKraft && sheet.customBgColor
+      ? ({
+          '--ll-paper': sheet.customBgColor,
+          '--ll-graph': sheet.customBgColor,
+          '--ll-card': sheet.customBgColor,
+          '--ll-pad': sheet.customBgColor,
+          '--ll-slip': sheet.customBgColor,
+          '--ll-stock': sheet.customBgColor,
+        } as React.CSSProperties)
+      : undefined;
 
   return (
     <Paper
@@ -116,10 +127,21 @@ export function BinderSheetItem({
       shadow={isPeeking || isActive ? 'lift' : 'paper'}
       tilt={false}
       seed={`binder-${variant}:${sheet.id}`}
-      className={`relative flex flex-col justify-between px-4 ${
+      style={customTintVars}
+      className={`relative flex flex-col justify-between overflow-hidden px-4 ${
         variant === 'cascade' ? 'h-full pt-3 pb-4' : 'min-h-[7.25rem] pt-3.5 pb-4'
       }`}
     >
+      {!isKraft && sheet.customBgImage && (
+        <span
+          aria-hidden="true"
+          style={{
+            backgroundImage: `url("${sheet.customBgImage.replace(/"/g, '\\"')}")`,
+            opacity: Math.max(0.08, Math.min(0.65, 1 - (sheet.customBgVeil ?? 0.72))),
+          }}
+          className="pointer-events-none absolute inset-0 z-0 bg-cover bg-center bg-no-repeat"
+        />
+      )}
       {variant === 'shelf' && isActive && (
         <span
           aria-hidden="true"

@@ -197,10 +197,23 @@ export async function renderSheetToHighResPng(
   const W = 680;
   const padX = 40;
   const contentW = W - padX * 2;
-  const pal = STOCK_PALETTES[sheet.stock] ?? STOCK_PALETTES.lined;
+  const basePal = STOCK_PALETTES[sheet.stock] ?? STOCK_PALETTES.lined;
+  const pal: StockPalette =
+    sheet.stock !== 'confidential_kraft' && sheet.customBgColor
+      ? { ...basePal, paper: sheet.customBgColor }
+      : basePal;
   const fontStack = `'LXGW WenKai', 'LXGW WenKai Lite', '霞鹜文楷', 'Kaiti SC', serif`;
 
-  // Preload polaroid images and image stamps
+  // Preload optional custom sheet background image, polaroid images, and image stamps
+  let loadedCustomBgImg: HTMLImageElement | null = null;
+  if (sheet.stock !== 'confidential_kraft' && sheet.customBgImage) {
+    const bgSrc = sheet.customBgImage.startsWith('data:')
+      ? sheet.customBgImage
+      : await fetchRelayImageAsDataUrl(sheet.customBgImage);
+    if (bgSrc) {
+      loadedCustomBgImg = await loadSameOriginImage(bgSrc);
+    }
+  }
   const loadedImages = new Map<string, HTMLImageElement>();
   const loadedStampImages = new Map<string, HTMLImageElement>();
   for (const b of sheet.blocks) {
@@ -311,6 +324,27 @@ export async function renderSheetToHighResPng(
   ctx.fillStyle = pal.paper;
   ctx.fill();
   ctx.restore();
+
+  if (loadedCustomBgImg) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(sheetX, sheetY + 8, sheetW, sheetH - 8);
+    ctx.clip();
+    const iw = Math.max(1, loadedCustomBgImg.naturalWidth || loadedCustomBgImg.width);
+    const ih = Math.max(1, loadedCustomBgImg.naturalHeight || loadedCustomBgImg.height);
+    const coverScale = Math.max(sheetW / iw, sheetH / ih);
+    const dw = iw * coverScale;
+    const dh = ih * coverScale;
+    ctx.globalAlpha = Math.max(0.08, Math.min(0.85, 1 - (sheet.customBgVeil ?? 0.72)));
+    ctx.drawImage(
+      loadedCustomBgImg,
+      sheetX + (sheetW - dw) / 2,
+      sheetY + (sheetH - dh) / 2,
+      dw,
+      dh,
+    );
+    ctx.restore();
+  }
 
   // 3. Paper ruling / grid / dots inside sheet
   ctx.save();

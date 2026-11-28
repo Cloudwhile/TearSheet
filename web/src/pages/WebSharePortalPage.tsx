@@ -11,6 +11,15 @@ import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { TearShareModal } from '@/components/share/TearShareModal';
 import { ConfirmDangerDialog } from '@/components/ui/ConfirmDangerDialog';
+import { NativeModalDialog } from '@/components/ui/NativeModalDialog';
+import {
+  DEFAULT_WORKSPACE_BG_COLOR,
+  getDefaultWorkspaceAppearance,
+  loadWorkspaceAppearance,
+  saveWorkspaceAppearance,
+  WORKSPACE_BG_PRESETS,
+  type WorkspaceAppearance,
+} from '@/lib/theme/workspaceTheme';
 import { Desk } from '@/components/ui/desk';
 import { Paper } from '@/components/ui/paper';
 import { IndexCard, IndexCardContent, IndexCardHeader, IndexCardTitle } from '@/components/ui/index-card';
@@ -115,6 +124,11 @@ export function WebSharePortalPage({
   const [undoDelete, setUndoDelete] = useState<Block | null>(null);
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [pendingRevokeItem, setPendingRevokeItem] = useState<SavedPublishedLink | null>(null);
+  const [bgModalOpen, setBgModalOpen] = useState(false);
+  const [deskAppearance, setDeskAppearance] = useState<WorkspaceAppearance>(() =>
+    loadWorkspaceAppearance(),
+  );
+  const deskBgInputRef = useRef<HTMLInputElement | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const handledResetKeyRef = useRef(0);
 
@@ -281,6 +295,26 @@ export function WebSharePortalPage({
     setPendingRevokeItem(null);
   };
 
+  const updateDeskAppearance = (patch: Partial<WorkspaceAppearance>) => {
+    setDeskAppearance((prev) => saveWorkspaceAppearance({ ...prev, ...patch }));
+  };
+
+  const handlePickDeskBgImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const clean = await sanitizeImageToWebP(file, 1440, 0.82);
+      updateDeskAppearance({ bgImageDataUrl: clean.dataUrl });
+    } catch (err) {
+      setJoinError(err instanceof Error ? err.message : '背景图片读取失败，请换一张图片重试');
+    }
+  };
+
+  const hasCustomDeskBg = Boolean(
+    deskAppearance.bgImageDataUrl ||
+      deskAppearance.bgColor.toLowerCase() !== DEFAULT_WORKSPACE_BG_COLOR,
+  );
   const hasAnyDraftContent = Boolean(draft.title.trim() || draft.subtitle?.trim() || draft.blocks.length > 0);
 
   return (
@@ -297,8 +331,15 @@ export function WebSharePortalPage({
         onChange={handlePickPhoto}
         className="hidden"
       />
+      <input
+        ref={deskBgInputRef}
+        type="file"
+        accept="image/*,.heic,.heif,.avif,.webp,.bmp"
+        onChange={handlePickDeskBgImage}
+        className="hidden"
+      />
 
-      {/* Top Web Portal Header: Brand + Publish Trigger */}
+      {/* Top Web Portal Header: Brand + Background + Publish Trigger */}
       <Paper
         as="header"
         stock="paper"
@@ -314,7 +355,18 @@ export function WebSharePortalPage({
           subtitle="在线分享发布 · 限时实时协作"
         />
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={hasCustomDeskBg ? 'secondary' : 'outline'}
+            size="sm"
+            seed="web-desk-bg-btn"
+            onClick={() => setBgModalOpen(true)}
+            className="min-h-9 text-xs"
+          >
+            <Icon name="palette" size={14} />
+            桌面背景
+          </Button>
           {hasAnyDraftContent && (
             <Button
               type="button"
@@ -341,6 +393,165 @@ export function WebSharePortalPage({
           </Button>
         </div>
       </Paper>
+
+      <NativeModalDialog
+        open={bgModalOpen}
+        onClose={() => setBgModalOpen(false)}
+        title="自定义桌面背景"
+        subtitle="切换桌面底色或上传自定义壁纸；单张纸面的背景可在下方「纸面背景」中单独设置"
+        maxWidthClass="max-w-md"
+      >
+        <div className="space-y-4 font-hand text-xs text-ink">
+          <div className="space-y-2">
+            <span className="block font-bold text-ink">预设桌面底色</span>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              {WORKSPACE_BG_PRESETS.map((preset) => {
+                const active =
+                  !deskAppearance.bgImageDataUrl &&
+                  deskAppearance.bgColor.toLowerCase() === preset.color.toLowerCase();
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => updateDeskAppearance({ bgColor: preset.color })}
+                    className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-xs border px-2.5 py-1.5 text-left transition-transform active:scale-95 ${
+                      active
+                        ? 'border-ink bg-hi/55 font-bold shadow-xs'
+                        : 'border-pencil-mark/60 bg-paper-bright/80 hover:border-ink-soft'
+                    }`}
+                  >
+                    <span
+                      style={{ backgroundColor: preset.color }}
+                      className="inline-block size-4 shrink-0 rounded-full border border-ink/25"
+                    />
+                    <span className="min-w-0 flex-1 truncate">{preset.name}</span>
+                    {active && <Icon name="check" size={13} className="shrink-0 text-ink" />}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-pencil-mark/50 pt-3">
+            <label className="inline-flex cursor-pointer items-center gap-2 font-bold">
+              <span>自选任意底色</span>
+              <input
+                type="color"
+                value={deskAppearance.bgColor}
+                onChange={(e) => updateDeskAppearance({ bgColor: e.target.value })}
+                className="h-8 w-11 cursor-pointer rounded-xs border border-pencil-mark bg-transparent p-0.5"
+              />
+              <code className="rounded-xs bg-paper-shade/70 px-1.5 py-0.5 font-mono text-[11px] text-ink-soft">
+                {deskAppearance.bgColor}
+              </code>
+            </label>
+
+            <Button
+              type="button"
+              variant="secondary"
+              size="xs"
+              seed="web-desk-upload-img"
+              onClick={() => deskBgInputRef.current?.click()}
+            >
+              <Icon name="image" size={13} />
+              {deskAppearance.bgImageDataUrl ? '更换背景图' : '上传背景图'}
+            </Button>
+          </div>
+
+          {deskAppearance.bgImageDataUrl && (
+            <Paper
+              stock="slip"
+              rules="none"
+              shadow="none"
+              tilt={false}
+              className="space-y-2.5 border border-dashed border-pencil-mark/60 p-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <img
+                    src={deskAppearance.bgImageDataUrl}
+                    alt="当前桌面背景预览"
+                    className="size-10 rounded-xs border border-pencil-mark/50 object-cover"
+                  />
+                  <span className="font-bold text-ink">已启用自定义背景图</span>
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  seed="web-desk-rm-img"
+                  onClick={() => updateDeskAppearance({ bgImageDataUrl: undefined })}
+                  className="text-red"
+                >
+                  <Icon name="trash" size={12} />
+                  移除图片
+                </Button>
+              </div>
+
+              <label className="flex items-center gap-2">
+                <span className="w-20 shrink-0 text-ink-soft">底色柔和遮罩</span>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={0.9}
+                  step={0.05}
+                  value={deskAppearance.bgVeilOpacity}
+                  onChange={(e) =>
+                    updateDeskAppearance({ bgVeilOpacity: Number(e.target.value) })
+                  }
+                  className="flex-1 accent-ink"
+                />
+                <span className="ll-num w-9 text-right text-ink-muted">
+                  {Math.round(deskAppearance.bgVeilOpacity * 100)}%
+                </span>
+              </label>
+
+              <label className="flex items-center gap-2">
+                <span className="w-20 shrink-0 text-ink-soft">背景虚化程度</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={16}
+                  step={1}
+                  value={deskAppearance.bgBlurPx}
+                  onChange={(e) =>
+                    updateDeskAppearance({ bgBlurPx: Number(e.target.value) })
+                  }
+                  className="flex-1 accent-ink"
+                />
+                <span className="ll-num w-9 text-right text-ink-muted">
+                  {deskAppearance.bgBlurPx}px
+                </span>
+              </label>
+            </Paper>
+          )}
+
+          <div className="flex items-center justify-between gap-2 border-t border-dashed border-pencil-mark/50 pt-3">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              seed="web-desk-reset-bg"
+              disabled={!hasCustomDeskBg}
+              onClick={() =>
+                setDeskAppearance(saveWorkspaceAppearance(getDefaultWorkspaceAppearance()))
+              }
+            >
+              恢复默认背景
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              seed="web-desk-done-bg"
+              onClick={() => setBgModalOpen(false)}
+            >
+              完成
+            </Button>
+          </div>
+        </div>
+      </NativeModalDialog>
 
       <main className="mx-auto max-w-2xl space-y-5">
         {/* Quick Open / Forward Existing Share Link */}
