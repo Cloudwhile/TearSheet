@@ -33,6 +33,13 @@ export function computeShareContentFingerprint(sheet: TearSheet): string {
     subtitle: (safe.subtitle ?? '').trim(),
     sheetKind: safe.sheetKind ?? 'checklist',
     stock: safe.stock,
+    customBgColor: safe.customBgColor ?? null,
+    customBgVeil: safe.customBgVeil ?? null,
+    customBgImgSig: safe.customBgImage
+      ? safe.customBgImage.startsWith('data:')
+        ? `D:${safe.customBgImage.length}:${safe.customBgImage.slice(-32)}`
+        : `U:${safe.customBgImage.split('?')[0]}`
+      : null,
     dueAt: safe.dueAt ?? null,
     headerStamp: safe.headerStamp ?? null,
     blocks: safe.blocks.map((b) => ({
@@ -160,6 +167,23 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
   }
 
   const stripped = stripSheetForShare(sheet);
+  if (stripped.customBgImage && stripped.customBgImage.startsWith('data:image/')) {
+    onProgress?.('正在上传便签背景图…');
+    const bgWebP = await burnMasksIntoWebP(stripped.customBgImage, [], 'normal', sheet.seed ^ 0x1357);
+    const bgBlob = webpDataUrlToBlob(bgWebP);
+    const bgForm = new FormData();
+    bgForm.append('file', bgBlob, 'sheet_bg.webp');
+    const bgResp = await fetch(`${apiBase}${sessData.uploadAssetUrl}`, {
+      method: 'POST',
+      headers: { 'X-Upload-Token': sessData.uploadToken },
+      body: bgForm,
+    });
+    const bgData = (await bgResp.json().catch(() => ({}))) as Partial<RelayAssetUploadResponse>;
+    if (bgResp.ok && bgData.remoteUrl) {
+      stripped.customBgImage = bgData.remoteUrl;
+    }
+  }
+
   const imageBlocks = stripped.blocks.filter(
     (b) => b.type === 'polaroid' && Boolean(b.image?.localDataUrl),
   );
@@ -238,6 +262,25 @@ export async function updateRelaySheet(params: UpdateRelaySheetParams): Promise<
 
   const apiBase = getApiBaseUrl();
   const stripped = stripSheetForShare(sheet);
+  if (stripped.customBgImage && stripped.customBgImage.startsWith('data:image/')) {
+    onProgress?.('正在同步便签背景图…');
+    const bgWebP = await burnMasksIntoWebP(stripped.customBgImage, [], 'normal', sheet.seed ^ 0x2468);
+    const bgBlob = webpDataUrlToBlob(bgWebP);
+    const bgForm = new FormData();
+    bgForm.append('file', bgBlob, 'sheet_bg_upd.webp');
+    const bgResp = await fetch(
+      `${apiBase}/api/v1/relay/${encodeURIComponent(existingMeta.shortId)}/assets`,
+      {
+        method: 'POST',
+        headers: { 'X-Owner-Token': existingMeta.ownerToken },
+        body: bgForm,
+      },
+    );
+    const bgData = (await bgResp.json().catch(() => ({}))) as Partial<RelayAssetUploadResponse>;
+    if (bgResp.ok && bgData.remoteUrl) {
+      stripped.customBgImage = bgData.remoteUrl;
+    }
+  }
   const newImageBlocks = stripped.blocks.filter(
     (b) => b.type === 'polaroid' && Boolean(b.image?.localDataUrl),
   );

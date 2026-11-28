@@ -35,6 +35,18 @@
       "type": "string",
       "enum": ["lined", "grid", "dot", "receipt", "confidential_kraft"]
     },
+    "customBgColor": {
+      "type": "string",
+      "maxLength": 32
+    },
+    "customBgImage": {
+      "type": "string"
+    },
+    "customBgVeil": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
     "headerStamp": {
       "type": ["object", "null"],
       "additionalProperties": false,

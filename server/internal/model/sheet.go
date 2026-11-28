@@ -25,6 +25,9 @@ type TearSheet struct {
 	SheetKind      string             `json:"sheetKind,omitempty"`
 	DueAt          *int64             `json:"dueAt,omitempty"`
 	Stock          string             `json:"stock"`
+	CustomBgColor  string             `json:"customBgColor,omitempty"`
+	CustomBgImage  string             `json:"customBgImage,omitempty"`
+	CustomBgVeil   *float64           `json:"customBgVeil,omitempty"`
 	HeaderStamp    *HeaderStamp       `json:"headerStamp"`
 	Stickers       []StickerPlacement `json:"stickers,omitempty"`
 	Blocks         []Block            `json:"blocks"`
@@ -157,8 +160,31 @@ func isSafeStampColor(c string) bool {
 
 func sanitizeStampImageDataUrl(raw string) string {
 	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" || len(trimmed) > 131072 {
+	if trimmed == "" || len(trimmed) > 393216 {
 		return ""
+	}
+	if strings.HasPrefix(trimmed, "data:image/webp;base64,") ||
+		strings.HasPrefix(trimmed, "data:image/png;base64,") ||
+		strings.HasPrefix(trimmed, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(trimmed, "data:image/gif;base64,") {
+		return trimmed
+	}
+	return ""
+}
+
+func sanitizeSheetCustomBgImage(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 524288 {
+		return ""
+	}
+	if strings.HasPrefix(trimmed, "/uploads/") {
+		if idx := strings.IndexByte(trimmed, '?'); idx >= 0 {
+			trimmed = trimmed[:idx]
+		}
+		if strings.Contains(trimmed, "..") {
+			return ""
+		}
+		return trimmed
 	}
 	if strings.HasPrefix(trimmed, "data:image/webp;base64,") ||
 		strings.HasPrefix(trimmed, "data:image/png;base64,") ||
@@ -187,6 +213,19 @@ func ValidateAndSanitizeSharedSheet(sheet *TearSheet) error {
 	}
 	if !validStocks[sheet.Stock] {
 		sheet.Stock = "lined"
+	}
+	if !isSafeStampColor(sheet.CustomBgColor) {
+		sheet.CustomBgColor = ""
+	}
+	sheet.CustomBgImage = sanitizeSheetCustomBgImage(sheet.CustomBgImage)
+	if sheet.CustomBgVeil != nil {
+		v := *sheet.CustomBgVeil
+		if v < 0 {
+			v = 0
+		} else if v > 0.95 {
+			v = 0.95
+		}
+		sheet.CustomBgVeil = &v
 	}
 	sheet.ShareMeta = nil
 	sheet.PinnedToWidget = false

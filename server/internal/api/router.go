@@ -540,7 +540,7 @@ func NewRouter(deps ServerDeps) http.Handler {
 			return
 		}
 		var op model.ShareOp
-		if err := json.NewDecoder(io.LimitReader(r.Body, 256<<10)).Decode(&op); err != nil {
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&op); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid op json"})
 			return
 		}

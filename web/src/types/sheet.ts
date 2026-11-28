@@ -162,6 +162,9 @@ export interface TearSheet {
   sheetKind?: SheetKind;
   dueAt?: number | null;
   stock: PaperStock;
+  customBgColor?: string;
+  customBgImage?: string;
+  customBgVeil?: number;
   headerStamp: HeaderStamp | null;
   stickers?: StickerPlacement[];
   blocks: Block[];

@@ -938,21 +938,36 @@ func TestStampColorPreservationImageStampAndRemoveAuthorization(t *testing.T) {
 				t.Fatalf("expected sheet owner with X-Owner-Token to delete stamp, got %d remaining", len(ownerRes.Sheet.Blocks[0].Stamps))
 			}
 
-			// 5. Owner in-place sheet update (PUT /api/v1/relay/{shortId}) updates content; unauthorized PUT returns 403
+			// 5. Owner in-place sheet update (PUT /api/v1/relay/{shortId}) updates content + custom sheet background + large image stamp; unauthorized PUT returns 403
+			largeStampImg := "data:image/webp;base64," + strings.Repeat("A", 200000)
 			updBody, _ := json.Marshal(map[string]any{
 				"sheet": map[string]any{
-					"id":        "s_stamp_test",
-					"seed":      888,
-					"title":     "重写后的新便签标题",
-					"stock":     "grid",
-					"createdAt": 1000,
-					"updatedAt": 2000,
+					"id":            "s_stamp_test",
+					"seed":          888,
+					"title":         "重写后的新便签标题",
+					"stock":         "grid",
+					"customBgColor": "#fdf3df",
+					"customBgImage": imgDataURL,
+					"customBgVeil":  0.75,
+					"createdAt":     1000,
+					"updatedAt":     2000,
 					"blocks": []any{
 						map[string]any{
 							"id":      "todo_new_1",
 							"type":    "todo",
 							"checked": f,
 							"spans":   []any{map[string]any{"kind": "text", "text": "全新的第二版待办内容"}},
+							"stamps": []any{
+								map[string]any{
+									"id":           "stm_hd_1",
+									"label":        "高清章",
+									"by":           "便签主人",
+									"inkColor":     "#c2412d",
+									"imageDataUrl": largeStampImg,
+									"seedOffset":   5,
+									"at":           2000,
+								},
+							},
 						},
 					},
 				},
@@ -986,6 +1001,12 @@ func TestStampColorPreservationImageStampAndRemoveAuthorization(t *testing.T) {
 			verifyGet.Body.Close()
 			if verifyData.Sheet.Title != "重写后的新便签标题" || verifyData.Sheet.Blocks[0].Spans[0].Text != "全新的第二版待办内容" {
 				t.Fatalf("expected updated sheet content after owner PUT, got %+v", verifyData.Sheet)
+			}
+			if verifyData.Sheet.CustomBgColor != "#fdf3df" || verifyData.Sheet.CustomBgImage != imgDataURL {
+				t.Fatalf("expected customBgColor & customBgImage to persist, got %q %q", verifyData.Sheet.CustomBgColor, verifyData.Sheet.CustomBgImage)
+			}
+			if len(verifyData.Sheet.Blocks[0].Stamps) != 1 || verifyData.Sheet.Blocks[0].Stamps[0].ImageDataUrl != largeStampImg {
+				t.Fatalf("expected >128KB HD stamp imageDataUrl to persist")
 			}
 		})
 	}

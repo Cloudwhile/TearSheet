@@ -83,6 +83,10 @@ func decorateSheetAssetURLs(sheet *model.TearSheet, shortID string, passwordHash
 		return
 	}
 	key := deriveAssetAccessKey(shortID, passwordHash)
+	if strings.HasPrefix(sheet.CustomBgImage, "/uploads/") {
+		baseBg := strings.SplitN(sheet.CustomBgImage, "?", 2)[0]
+		sheet.CustomBgImage = baseBg + "?k=" + key
+	}
 	for i := range sheet.Blocks {
 		img := sheet.Blocks[i].Image
 		if img == nil || img.RemoteUrl == "" {
