@@ -84,9 +84,15 @@ textarea,
   -webkit-user-select: text;
 }
 
-[data-block-id],
-[data-block-id] * {
+[data-block-id]:not([data-rich-editing='true']),
+[data-block-id]:not([data-rich-editing='true']) * {
   -webkit-touch-callout: none;
+}
+
+.ts-rich-editor[data-empty='true']::before {
+  content: attr(data-placeholder);
+  color: color-mix(in srgb, var(--ll-pencil-text) 65%, transparent);
+  pointer-events: none;
 }
 
 img,
