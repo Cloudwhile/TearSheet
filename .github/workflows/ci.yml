@@ -93,7 +93,14 @@ jobs:
       - name: Run go vet
         run: go vet ./...
 
-      - name: Run integration & race tests
+      - name: Run zero-DB default Relay tests with race detector
+        env:
+          TEST_STORAGE_MODE: memory
+          DATABASE_URL: ''
+          TEST_DATABASE_URL: ''
+        run: go test -v -race -count=1 ./...
+
+      - name: Run optional PostgreSQL Relay tests with race detector
         run: go test -v -race -count=1 ./...
 
       - name: Build tearsheetd binary

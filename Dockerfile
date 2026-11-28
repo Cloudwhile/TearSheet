@@ -19,8 +19,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldfl
 
 # Stage 3: Minimal non-root runtime
 FROM alpine:3.21
-LABEL org.opencontainers.image.title="TearSheet" \
-      org.opencontainers.image.description="TearSheet (落纸) privacy-first hand-drawn memo & realtime collaboration server" \
+LABEL org.opencontainers.image.title="TearSheet Relay" \
+      org.opencontainers.image.description="TearSheet (落纸) ephemeral text & image relay server with exact-deadline destruction" \
       org.opencontainers.image.source="https://github.com/Cloudwhile/TearSheet" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 
