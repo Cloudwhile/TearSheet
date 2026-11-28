@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef } from 'react';
 import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -25,7 +25,7 @@ export function NativeModalDialog({
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const titleId = useId();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
@@ -89,43 +89,45 @@ export function NativeModalDialog({
       {...({ closedby: closedBy } as React.DialogHTMLAttributes<HTMLDialogElement>)}
       className={`${maxWidthClass} w-[94vw] overflow-visible p-3 pt-5`}
     >
-      <Paper
-        stock="slip"
-        rules="none"
-        tilt={false}
-        tape="top"
-        tapeKind="masking"
-        edge={{ bottom: 'torn' }}
-        shadow="lift"
-        seed={`dialog:${title}`}
-        className="p-5 pb-7 text-ink sm:p-6 sm:pb-8"
-      >
-        <div className="mb-4 flex items-start justify-between gap-3 border-b border-dashed border-pencil-mark/60 pb-3">
-          <div className="min-w-0">
-            <h1
-              id={titleId}
-              className="font-script text-[1.65rem] leading-tight font-bold text-ink"
+      {open && (
+        <Paper
+          stock="slip"
+          rules="none"
+          tilt={false}
+          tape="top"
+          tapeKind="masking"
+          edge={{ bottom: 'torn' }}
+          shadow="lift"
+          seed={`dialog:${title}`}
+          className="p-5 pb-7 text-ink sm:p-6 sm:pb-8"
+        >
+          <div className="mb-4 flex items-start justify-between gap-3 border-b border-dashed border-pencil-mark/60 pb-3">
+            <div className="min-w-0">
+              <h1
+                id={titleId}
+                className="font-script text-[1.65rem] leading-tight font-bold text-ink"
+              >
+                {title}
+              </h1>
+              {subtitle && (
+                <p className="mt-1 font-hand text-sm text-ink-soft">{subtitle}</p>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              seed={`close:${title}`}
+              onClick={() => dialogRef.current?.close()}
+              aria-label="关闭窗口"
+              className="min-h-11 min-w-11 shrink-0"
             >
-              {title}
-            </h1>
-            {subtitle && (
-              <p className="mt-1 font-hand text-sm text-ink-soft">{subtitle}</p>
-            )}
+              <Icon name="x" size={18} />
+            </Button>
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            seed={`close:${title}`}
-            onClick={() => dialogRef.current?.close()}
-            aria-label="关闭窗口"
-            className="min-h-11 min-w-11 shrink-0"
-          >
-            <Icon name="x" size={18} />
-          </Button>
-        </div>
-        {children}
-      </Paper>
+          {children}
+        </Paper>
+      )}
     </dialog>
   );
 }

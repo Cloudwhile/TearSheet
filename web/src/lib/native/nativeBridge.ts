@@ -22,13 +22,20 @@ export interface WidgetDeltaOp {
   at: number;
 }
 
+export interface WidgetSyncResult {
+  synced: boolean;
+  placedCount?: number;
+  pinRequested?: boolean;
+}
+
 export interface TearSheetNativePluginContract {
   consumePendingShare(): Promise<IncomingSharePayload>;
   recognizeTextOffline(options: { imageDataUrl: string }): Promise<OfflineOCRResult>;
   syncPinnedWidgetSheet(options: {
     sheetJson: string;
     serverBaseUrl: string;
-  }): Promise<{ synced: boolean }>;
+    requestPin?: boolean;
+  }): Promise<WidgetSyncResult>;
   consumeWidgetLocalDeltas(): Promise<{ deltas: WidgetDeltaOp[] }>;
   addListener(
     eventName: 'shareIntentReceived',
@@ -59,12 +66,19 @@ export async function runOfflineChineseOCR(imageDataUrl: string): Promise<string
 }
 
 export async function pushSheetToAndroidWidget(
-  sheet: TearSheet,
+  sheet: TearSheet | null,
   serverBaseUrl = '',
-): Promise<boolean> {
-  if (!Capacitor.isNativePlatform()) return false;
+  requestPin = false,
+): Promise<WidgetSyncResult> {
+  if (!Capacitor.isNativePlatform()) return { synced: false };
   try {
-    // Strip masked plaintext before persisting into Android SharedPreferences widget store
+    if (!sheet) {
+      return await TearSheetNative.syncPinnedWidgetSheet({
+        sheetJson: '',
+        serverBaseUrl,
+        requestPin: false,
+      });
+    }
     const safeForWidget: TearSheet = {
       ...stripSheetForShare(sheet),
       shareMeta: sheet.shareMeta
@@ -80,10 +94,15 @@ export async function pushSheetToAndroidWidget(
     const res = await TearSheetNative.syncPinnedWidgetSheet({
       sheetJson: JSON.stringify(safeForWidget),
       serverBaseUrl,
+      requestPin,
     });
-    return Boolean(res?.synced);
+    return {
+      synced: Boolean(res?.synced),
+      placedCount: res?.placedCount ?? 0,
+      pinRequested: Boolean(res?.pinRequested),
+    };
   } catch {
-    return false;
+    return { synced: false };
   }
 }
 

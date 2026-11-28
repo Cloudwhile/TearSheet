@@ -48,6 +48,10 @@ public final class WidgetSheetStore {
         ed.apply();
     }
 
+    public static synchronized void clearPinnedSheet(Context ctx) {
+        prefs(ctx).edit().remove(KEY_SHEET_JSON).apply();
+    }
+
     public static synchronized String getServerBaseUrl(Context ctx) {
         return prefs(ctx).getString(KEY_SERVER_URL, "");
     }

@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { QRCodeCanvas } from 'qrcode.react';
 import type { TearSheet } from '@/types/sheet';
 import { NativeModalDialog } from '@/components/ui/NativeModalDialog';
@@ -13,6 +14,11 @@ import { stripSheetForShare } from '@/lib/privacy/piiScrubber';
 import { burnMasksIntoWebP } from '@/lib/privacy/imageSanitizer';
 import { assertSheetAllowsNetwork, isConfidentialSheet } from '@/lib/privacy/networkGuard';
 import { renderSheetToHighResPng } from '@/lib/export/sheetCanvasExporter';
+import {
+  getApiBaseUrl,
+  getPublicServerOrigin,
+  saveConfiguredServerOrigin,
+} from '@/lib/native/backendOrigin';
 
 interface TearShareModalProps {
   open: boolean;
@@ -37,6 +43,10 @@ export function TearShareModal({
   const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [exportedUrl, setExportedUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [serverOriginDraft, setServerOriginDraft] = useState<string>(() =>
+    getPublicServerOrigin(),
+  );
+  const isNativeApp = Capacitor.isNativePlatform();
 
   const qrWrapRef = useRef<HTMLDivElement | null>(null);
   const confidential = isConfidentialSheet(sheet);
@@ -62,7 +72,11 @@ export function TearShareModal({
         }
       }
 
-      const resp = await fetch('/api/v1/shares', {
+      if (isNativeApp) {
+        saveConfiguredServerOrigin(serverOriginDraft);
+      }
+      const apiBase = getApiBaseUrl();
+      const resp = await fetch(`${apiBase}/api/v1/shares`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -76,7 +90,7 @@ export function TearShareModal({
         throw new Error(data.error || `创建短链失败 (${resp.status})`);
       }
 
-      const clientShareUrl = `${window.location.origin}/s/${data.shortId}`;
+      const clientShareUrl = `${getPublicServerOrigin()}/s/${data.shortId}`;
       onShareUpdated({
         shortId: data.shortId,
         shareUrl: clientShareUrl,
@@ -97,7 +111,7 @@ export function TearShareModal({
     setErrorMsg(null);
     try {
       setBusyShare(true);
-      const resp = await fetch(`/api/v1/shares/${activeShare.shortId}`, {
+      const resp = await fetch(`${getApiBaseUrl()}/api/v1/shares/${activeShare.shortId}`, {
         method: 'DELETE',
         headers: {
           'X-Owner-Token': activeShare.ownerToken,
@@ -257,6 +271,26 @@ export function TearShareModal({
             </div>
           ) : (
             <div className="mt-3 space-y-3">
+              {isNativeApp && (
+                <div className="space-y-1">
+                  <label
+                    htmlFor="native-sync-origin-input"
+                    className="block text-xs font-bold text-ink"
+                  >
+                    协作后端地址（Android 客户端同步服务 BaseURL）：
+                  </label>
+                  <Input
+                    id="native-sync-origin-input"
+                    type="url"
+                    seed="native-sync-origin"
+                    value={serverOriginDraft}
+                    onChange={(e) => setServerOriginDraft(e.target.value)}
+                    placeholder="http://10.0.2.2:8787"
+                    className="font-mono text-xs"
+                  />
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-ink-soft">
                 <div className="flex items-center gap-1.5">
                   <span>有效期：</span>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type {
   AIConfig,
   Block,
@@ -114,6 +114,12 @@ export function MobileBinderWorkspace({
   const [binderTab, setBinderTab] = useState<BinderFilterTab>('all');
   const [peekingId, setPeekingId] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    }
+  }, [mobileView]);
+
   const filteredSheets = useMemo(() => {
     const q = binderQuery.trim().toLowerCase();
     return sheets.filter((s) => {
@@ -174,7 +180,7 @@ export function MobileBinderWorkspace({
   };
 
   return (
-    <div className="mx-auto flex min-h-[calc(100dvh-1rem)] max-w-lg flex-col pb-24 lg:hidden">
+    <div className="mx-auto flex min-h-[calc(100dvh-1rem)] w-full min-w-0 max-w-lg flex-col pb-24 lg:hidden">
       {activeAlarms.map((al) => (
         <Paper
           key={al.alarmKey}
@@ -500,7 +506,7 @@ export function MobileBinderWorkspace({
       )}
 
       {mobileView === 'sheet' && (
-        <div className="flex flex-1 flex-col gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
           <Paper
             as="header"
             stock="paper"
@@ -618,17 +624,19 @@ export function MobileBinderWorkspace({
         />
       )}
 
-      <Paper
-        as="nav"
+      <nav
         aria-label="移动端底部主导航"
-        stock="paper"
-        rules="none"
-        edge={{ top: 'torn' }}
-        shadow="lift"
-        tilt={false}
-        seed="mobile-pill-nav"
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 items-center gap-1.5 px-3 pt-2.5 pb-[max(0.55rem,env(safe-area-inset-bottom))]"
+        className="fixed inset-x-0 bottom-0 z-40"
       >
+        <Paper
+          stock="paper"
+          rules="none"
+          edge={{ top: 'torn' }}
+          shadow="lift"
+          tilt={false}
+          seed="mobile-pill-nav"
+          className="grid grid-cols-4 items-center gap-1.5 px-3 pt-2.5 pb-[max(0.55rem,env(safe-area-inset-bottom))]"
+        >
         <button
           type="button"
           onClick={() => onChangeView('binder')}
@@ -682,7 +690,8 @@ export function MobileBinderWorkspace({
           <Icon name="settings" size={18} />
           <span>设置</span>
         </button>
-      </Paper>
+        </Paper>
+      </nav>
     </div>
   );
 }

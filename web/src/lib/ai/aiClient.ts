@@ -1,6 +1,7 @@
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { AIConfig, PaperStock, TearSheet } from '@/types/sheet';
 import { assertSheetAllowsNetwork, isConfidentialSheet } from '@/lib/privacy/networkGuard';
+import { getApiBaseUrl } from '@/lib/native/backendOrigin';
 import { parseTextLocallyToSheet } from './localParser';
 
 const STORAGE_KEY_AI = 'tearsheet_ai_config_v1';
@@ -105,7 +106,7 @@ export async function structureScrubbedInput(params: {
 
   // Mode: server_default (trusted server .env model, zero URL parameters)
   try {
-    const apiBase = (params.serverBaseUrl ?? '').replace(/\/$/, '');
+    const apiBase = (params.serverBaseUrl ?? getApiBaseUrl()).replace(/\/$/, '');
     const resp = await fetch(`${apiBase}/api/v1/ai/structure`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

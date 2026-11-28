@@ -1168,7 +1168,7 @@ export function SheetCanvas({
       onMouseUp={inspectDomSelection}
       onTouchEnd={() => setTimeout(inspectDomSelection, 60)}
       onKeyUp={inspectDomSelection}
-      className="relative mx-auto w-full max-w-2xl"
+      className="relative mx-auto w-full min-w-0 max-w-2xl"
     >
       {/* Floating Rich Selection Formatting Tooltip */}
       {editable && (
@@ -1181,7 +1181,7 @@ export function SheetCanvas({
 
       {/* Top Strip: Stock Switcher + Checklist/Plain-Memo Mode Toggle */}
       {editable && showStockSwitcher && (
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
           <Paper
             stock="paper"
             rules="none"
@@ -1190,39 +1190,41 @@ export function SheetCanvas({
             seed={`stock-strip:${sheet.seed}`}
             role="group"
             aria-label="切换纸张底纹"
-            className="inline-flex max-w-full items-center gap-1 overflow-x-auto px-2 py-1.5 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="min-w-0 max-w-full px-2 py-1.5"
           >
-            {STOCK_LABELS.map((st) => {
-              const active = sheet.stock === st.id;
-              return (
-                <button
-                  key={st.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() =>
-                    onUpdateSheet?.((prev) => ({
-                      ...prev,
-                      stock: st.id,
-                      headerStamp:
-                        st.id === 'confidential_kraft'
-                          ? { label: '机密', tone: 'red' }
-                          : prev.headerStamp?.label === '机密'
-                            ? { label: isMemoMode ? '通知' : '待办', tone: 'marker' }
-                            : prev.headerStamp,
-                      updatedAt: Date.now(),
-                    }))
-                  }
-                  className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xs px-2.5 font-hand text-sm transition-colors ${
-                    active
-                      ? 'bg-hi/75 font-bold text-ink'
-                      : 'text-ink-soft hover:bg-paper-shade/70 hover:text-ink'
-                  }`}
-                >
-                  {st.isSecret && <Icon name="lock" size={13} className="text-red" />}
-                  {st.label}
-                </button>
-              );
-            })}
+            <div className="flex max-w-full items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+              {STOCK_LABELS.map((st) => {
+                const active = sheet.stock === st.id;
+                return (
+                  <button
+                    key={st.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      onUpdateSheet?.((prev) => ({
+                        ...prev,
+                        stock: st.id,
+                        headerStamp:
+                          st.id === 'confidential_kraft'
+                            ? { label: '机密', tone: 'red' }
+                            : prev.headerStamp?.label === '机密'
+                              ? { label: isMemoMode ? '通知' : '待办', tone: 'marker' }
+                              : prev.headerStamp,
+                        updatedAt: Date.now(),
+                      }))
+                    }
+                    className={`inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xs px-2.5 font-hand text-sm transition-colors ${
+                      active
+                        ? 'bg-hi/75 font-bold text-ink'
+                        : 'text-ink-soft hover:bg-paper-shade/70 hover:text-ink'
+                    }`}
+                  >
+                    {st.isSecret && <Icon name="lock" size={13} className="text-red" />}
+                    {st.label}
+                  </button>
+                );
+              })}
+            </div>
           </Paper>
 
           {/* Sheet Kind Switcher: Checklist vs Plain Memo (无 TodoList 普通备忘录) */}

@@ -1,11 +1,14 @@
 package app.tearsheet.memo.plugins;
 
+import android.appwidget.AppWidgetManager;
+import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
+import android.os.Build;
 import android.util.Base64;
 
 import com.getcapacitor.JSArray;
@@ -192,16 +195,39 @@ public class TearSheetNativePlugin extends Plugin {
     public void syncPinnedWidgetSheet(PluginCall call) {
         String sheetJson = call.getString("sheetJson", "");
         String serverBaseUrl = call.getString("serverBaseUrl", "");
+        Boolean requestPinObj = call.getBoolean("requestPin", false);
+        boolean requestPin = requestPinObj != null && requestPinObj;
+
+        Context ctx = getContext();
         if (sheetJson == null || sheetJson.isEmpty()) {
-            call.reject("sheetJson is required");
+            WidgetSheetStore.clearPinnedSheet(ctx);
+            TearSheetWidgetProvider.refreshAllWidgets(ctx);
+            JSObject cleared = new JSObject();
+            cleared.put("synced", true);
+            cleared.put("pinRequested", false);
+            call.resolve(cleared);
             return;
         }
-        Context ctx = getContext();
+
         WidgetSheetStore.savePinnedSheet(ctx, sheetJson, serverBaseUrl);
         TearSheetWidgetProvider.refreshAllWidgets(ctx);
 
+        boolean pinRequested = false;
+        AppWidgetManager mgr = AppWidgetManager.getInstance(ctx);
+        ComponentName cn = new ComponentName(ctx, TearSheetWidgetProvider.class);
+        int[] existingIds = mgr.getAppWidgetIds(cn);
+        int placedCount = existingIds != null ? existingIds.length : 0;
+
+        if (requestPin && placedCount == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (mgr.isRequestPinAppWidgetSupported()) {
+                pinRequested = mgr.requestPinAppWidget(cn, null, null);
+            }
+        }
+
         JSObject out = new JSObject();
         out.put("synced", true);
+        out.put("placedCount", placedCount);
+        out.put("pinRequested", pinRequested);
         call.resolve(out);
     }
 

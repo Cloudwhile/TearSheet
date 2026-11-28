@@ -34,6 +34,7 @@ import {
   runOfflineChineseOCR,
   TearSheetNative,
 } from '@/lib/native/nativeBridge';
+import { getPublicServerOrigin } from '@/lib/native/backendOrigin';
 import { TearSheetLogo } from '@/components/common/TearSheetLogo';
 import {
   MobileBinderWorkspace,
@@ -221,19 +222,20 @@ export function StudioPage() {
   }, [sheets]);
 
   useEffect(() => {
-    if (activeSheet?.pinnedToWidget) {
-      void pushSheetToAndroidWidget(activeSheet, window.location.origin);
+    const pinnedSheet = sheets.find((s) => s.pinnedToWidget);
+    if (pinnedSheet) {
+      void pushSheetToAndroidWidget(pinnedSheet, getPublicServerOrigin());
     }
-  }, [activeSheet]);
+  }, [sheets]);
 
   // Realtime sync back to Owner Studio if active sheet is shared
   useEffect(() => {
     const shortId = activeSheet?.shareMeta?.shortId;
     if (!shortId || activeSheet.stock === 'confidential_kraft') return;
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsBase = getPublicServerOrigin().replace(/^http/i, 'ws');
     const ws = new WebSocket(
-      `${proto}//${window.location.host}/api/v1/shares/${encodeURIComponent(
+      `${wsBase}/api/v1/shares/${encodeURIComponent(
         shortId,
       )}/ws?nick=${encodeURIComponent('机主本机')}&color=${encodeURIComponent('#3b7a4b')}`,
     );
@@ -591,16 +593,34 @@ export function StudioPage() {
   };
 
   const togglePinToWidget = () => {
-    updateActiveSheet((prev) => {
-      const nextPinned = !prev.pinnedToWidget;
-      const updated = { ...prev, pinnedToWidget: nextPinned };
-      void pushSheetToAndroidWidget(updated, window.location.origin);
-      setStatusBanner(
-        nextPinned
-          ? '已钉选至 Android 桌面活页小组件（支持桌面直接勾选同步）'
-          : '已取消桌面小组件钉选',
-      );
-      return updated;
+    if (!activeSheet) return;
+    const nextPinned = !activeSheet.pinnedToWidget;
+    const updatedTarget: TearSheet = {
+      ...activeSheet,
+      pinnedToWidget: nextPinned,
+      updatedAt: Date.now(),
+    };
+    setSheets((prev) =>
+      prev.map((s) =>
+        s.id === activeSheet.id
+          ? updatedTarget
+          : nextPinned && s.pinnedToWidget
+            ? { ...s, pinnedToWidget: false }
+            : s,
+      ),
+    );
+    void pushSheetToAndroidWidget(
+      nextPinned ? updatedTarget : null,
+      getPublicServerOrigin(),
+      nextPinned,
+    ).then((res) => {
+      if (!nextPinned) {
+        setStatusBanner('已取消桌面小组件钉选');
+      } else if (res.pinRequested) {
+        setStatusBanner('请在弹出的系统窗口点击「添加」，将落纸小组件放到桌面');
+      } else {
+        setStatusBanner('已钉选至 Android 桌面活页小组件（支持桌面直接勾选同步）');
+      }
     });
   };
 
