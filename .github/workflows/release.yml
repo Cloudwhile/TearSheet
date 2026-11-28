@@ -175,6 +175,13 @@ jobs:
         working-directory: dist-release
         run: sha256sum * > SHA256SUMS.txt
 
+      - name: Extract canonical release notes from CHANGELOG.md
+        if: steps.vars.outputs.is_tag == 'true'
+        run: |
+          git fetch --tags --force
+          PREV_TAG=$(git tag --sort=-creatordate | grep -Fxv "${{ steps.vars.outputs.version }}" | head -n 1 || true)
+          node scripts/extract-release-notes.mjs "${{ steps.vars.outputs.version }}" "dist-release" "release-notes.md" "${PREV_TAG}"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -188,5 +195,6 @@ jobs:
           tag_name: ${{ steps.vars.outputs.version }}
           name: TearSheet ${{ steps.vars.outputs.version }}
           prerelease: ${{ contains(steps.vars.outputs.version, '-') }}
-          generate_release_notes: true
+          body_path: release-notes.md
+          generate_release_notes: false
           files: dist-release/*
