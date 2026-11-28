@@ -35,7 +35,7 @@ export function ScrubConfirmBar({
         <div className="flex items-center gap-2 font-hand text-sm font-bold text-ink">
           <Icon name="shield-check" size={18} className="shrink-0 text-green" />
           <span>
-            端侧拦截到 {candidates.length} 处高置信度隐私（将替换为无意义占位符后再排版，轻点可取消误判）
+            识别到 {candidates.length} 处敏感信息，轻点条目可切换是否遮蔽
           </span>
         </div>
         <button
@@ -69,7 +69,7 @@ export function ScrubConfirmBar({
 
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2 border-t border-dashed border-ink/15 pt-2.5">
         <span className="me-auto font-hand text-xs text-ink-soft">
-          已启用 {activeCount} 项内存级占位符保护 · 原始明文不出本机
+          已启用 {activeCount} 项隐私遮蔽
         </span>
         <Button
           type="button"
@@ -81,7 +81,7 @@ export function ScrubConfirmBar({
           className="min-h-11"
         >
           <Icon name="sparkles" size={15} />
-          {busy ? '正在手绘落纸…' : '确认脱敏并落纸'}
+          {busy ? '整理中…' : '确认并落纸'}
         </Button>
       </div>
     </Paper>

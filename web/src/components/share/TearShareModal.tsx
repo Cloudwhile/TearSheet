@@ -217,8 +217,8 @@ export function TearShareModal({
     <NativeModalDialog
       open={open}
       onClose={onClose}
-      title="撕下这张落纸 · 限时中继"
-      subtitle="向中继服上传脱敏后的图片与文字，到达你设定的截止时间后自动清零销毁全部内容"
+      title="撕下分享"
+      subtitle="上传图文生成限时中继链接，到达截止时间后自动销毁；或直接导出长图"
       maxWidthClass="max-w-xl"
     >
       <div className="space-y-4 font-hand text-sm">
@@ -250,10 +250,10 @@ export function TearShareModal({
               className="flex items-center gap-1.5 font-script text-xl font-bold text-ink"
             >
               <Icon name="link" size={17} className="text-ink-you" />
-              方式一：限时图文中继协作（Relay）
+              限时图文中继
             </h2>
             <Badge variant="secondary" size="sm" seed="sync-badge">
-              到期自动销毁
+              到期销毁
             </Badge>
           </div>
 
@@ -268,7 +268,7 @@ export function TearShareModal({
             >
               <Icon name="lock" size={16} className="shrink-0 text-red" />
               <span>
-                当前为「机密牛皮纸」模式，代码层已硬阻断中继上传。你仍可使用下方纯本地 Canvas 2D 引擎导出脱敏长图。
+                机密牛皮纸仅保存在本机，不支持上传生成在线链接，可使用下方导出本地长图。
               </span>
             </Paper>
           ) : activeShare ? (
@@ -503,10 +503,10 @@ export function TearShareModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-script text-xl font-bold text-ink">
-                方式二：导出 3x 高清手账长图（Canvas 2D 原生渲染）
+                导出高清长图
               </h2>
               <p className="mt-0.5 text-xs text-ink-soft">
-                纯端侧离线绘制，不经过任何服务器，微信与安卓 WebView 100% 字体完整清晰
+                在本地直接生成高清纸页图片并保存
               </p>
             </div>
             <Button

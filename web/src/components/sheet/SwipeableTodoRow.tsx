@@ -406,27 +406,20 @@ export function SwipeableTodoRow({
               seed={`tray:${seed}`}
               className="ms-9 mb-1.5 flex flex-wrap items-center gap-1.5 px-3 py-2"
             >
-              {editable && (
-                <>
-                  {onEditPlainText &&
-                    !(block.spans ?? []).some((s) => s.kind === 'redacted' || s.masked) && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="xs"
-                        seed={`edit-btn:${seed}`}
-                        onClick={startInlineEdit}
-                      >
-                        <Icon name="pencil" size={12} />
-                        编辑文字
-                      </Button>
-                    )}
-
-                  <span className="text-[11.5px] text-ink-muted">
-                    提示：直接划选文字可改任意颜色/字号/加粗
-                  </span>
-                </>
-              )}
+              {editable &&
+                onEditPlainText &&
+                !(block.spans ?? []).some((s) => s.kind === 'redacted' || s.masked) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    seed={`edit-btn:${seed}`}
+                    onClick={startInlineEdit}
+                  >
+                    <Icon name="pencil" size={12} />
+                    编辑文字
+                  </Button>
+                )}
 
               <div className="flex flex-wrap items-center gap-1">
                 {STAMP_PRESETS.map((preset) => (

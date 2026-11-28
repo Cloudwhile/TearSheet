@@ -14,7 +14,7 @@ import { parseTextLocallyToSheet } from '@/lib/ai/localParser';
 import { checkTickPath, sketchRectPath, tornEdgeClipPolygon } from '@/lib/ink/seededInk';
 import { applyStylePatchToRange } from '@/lib/ink/spanRangeStyler';
 import { scanDueAlarms } from '@/lib/reminder/deadlineAlarm';
-import { buildPittedLeftTearSvgPath } from '@/components/sheet/LeftTornSpineEdge';
+import { buildPittedTopTearSvgPath } from '@/components/sheet/TopClipTearEdge';
 import { computeBinderSheetScatter } from '@/components/sheet/BinderSheetItem';
 import { renderMarkdownToSanitizedHtml } from '@/components/common/PaperMarkdown';
 import { compareSemver } from '@/lib/about/aboutCatalog';
@@ -109,10 +109,9 @@ describe('TearSheet (落纸) Privacy & Seeded Ink Core', () => {
       tornEdgeClipPolygon(seed, 640, true),
     );
     expect(sketchRectPath(seed, 22, 22)).not.toBe(sketchRectPath(seed + 1, 22, 22));
-    // Left-spine pitted tear craters deterministic check
-    const leftTear = buildPittedLeftTearSvgPath(seed, 600);
-    expect(leftTear).toBe(buildPittedLeftTearSvgPath(seed, 600));
-    expect(leftTear.startsWith('M0.0,0.0')).toBe(true);
+    const topTear = buildPittedTopTearSvgPath(seed, 680);
+    expect(topTear).toBe(buildPittedTopTearSvgPath(seed, 680));
+    expect(topTear.startsWith('M0.0,0.0')).toBe(true);
   });
 
   it('splits inline Span ranges accurately for arbitrary text styling while protecting redacted spans', () => {

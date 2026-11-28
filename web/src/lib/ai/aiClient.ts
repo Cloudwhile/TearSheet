@@ -72,7 +72,7 @@ export async function structureScrubbedInput(params: {
     return {
       sheet,
       channel: 'offline_local_parser',
-      fallbackNotice: '机密牛皮纸模式：已启用网络硬阻断，全程在本机完成结构化落纸',
+      fallbackNotice: '机密牛皮纸模式：已全程在本机完成整理',
     };
   }
 

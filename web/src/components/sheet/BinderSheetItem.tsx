@@ -13,7 +13,7 @@ export const BINDER_STOCK_BADGE: Record<PaperStock, string> = {
   lined: '横线活页',
   grid: '方格活页',
   dot: '点阵便笺',
-  receipt: '手撕便条',
+  receipt: '锯齿小票',
   confidential_kraft: '机密牛皮',
 };
 
@@ -25,7 +25,7 @@ const BINDER_SHEET_SPEC: Record<
     edge: EdgeSpec;
   }
 > = {
-  lined: { stock: 'paper', rules: 'ruled', edge: { bottom: 'torn' } },
+  lined: { stock: 'paper', rules: 'pad', edge: { bottom: 'torn' } },
   grid: { stock: 'graph', rules: 'graph', edge: { bottom: 'torn' } },
   dot: { stock: 'dot-grid', rules: 'dots', edge: { bottom: 'torn' } },
   receipt: { stock: 'pad', rules: 'pad', edge: { top: 'perf', bottom: 'zig' } },
@@ -43,11 +43,11 @@ export interface BinderSheetScatter {
 export function computeBinderSheetScatter(seed: number, index: number): BinderSheetScatter {
   const rng = createSeededRng((seed ^ ((index + 1) * 0x9e3779b1)) >>> 0);
   const sign = index % 2 === 0 ? -1 : 1;
-  const magDeg = 1.25 + rng() * 1.35;
+  const magDeg = 1.2 + rng() * 1.25;
   const angleDeg = Number((sign * magDeg).toFixed(2));
 
   const xSign = index % 2 === 0 ? -1 : 1;
-  const offsetX = Math.round(xSign * (4 + rng() * 8) + (rng() - 0.5) * 3);
+  const offsetX = Math.round(xSign * (3 + rng() * 7) + (rng() - 0.5) * 3);
 
   const peekStepPx = Math.round(62 + rng() * 12);
   const propRoll = (seed + index * 7) % 5;
@@ -67,30 +67,6 @@ export function plainBinderBlockText(block: Block): string {
       .map((s) => (s.kind === 'redacted' || s.masked ? '▪▪▪' : s.text ?? ''))
       .join('')
       .trim() || '待办事项'
-  );
-}
-
-function BinderPunchHoles({ count = 3 }: { count?: 2 | 3 }) {
-  const positions = count === 3 ? ['18px', '50%', 'calc(100% - 22px)'] : ['20px', 'calc(100% - 24px)'];
-  return (
-    <div
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-y-0 start-2.5 z-10 w-5 select-none"
-    >
-      {positions.map((topPos, i) => (
-        <span
-          key={i}
-          style={{
-            top: topPos,
-            transform: i === 1 && count === 3 ? 'translateY(-50%)' : undefined,
-            boxShadow:
-              '0 0 0 3px var(--ll-photo), 0 0 0 3.7px rgb(58 44 30 / 0.18), inset 1px 1.5px 2.5px rgb(42 36 32 / 0.42)',
-            backgroundColor: 'var(--ll-desk-deep)',
-          }}
-          className="absolute start-1 block size-2.5 rounded-full"
-        />
-      ))}
-    </div>
   );
 }
 
@@ -122,32 +98,26 @@ export function BinderSheetItem({
     .slice(0, 2);
   const stickerName = sheet.stickers?.[0]?.name ?? 'stubby_wave';
   const isKraft = sheet.stock === 'confidential_kraft';
+  const showTopBinderClip =
+    !sheet.shareMeta && (isFrontMost || (variant === 'shelf' && isActive));
 
   return (
     <Paper
       stock={spec.stock}
       rules={spec.rules}
-      edge={spec.edge}
+      edge={sheet.shareMeta ? { top: 'torn', bottom: 'torn' } : spec.edge}
       curl={isFrontMost || isActive}
-      tape={isKraft ? 'corner' : scatter.hasCornerTape && variant === 'shelf' ? 'top' : false}
+      tape={isKraft ? 'corner' : scatter.hasCornerTape && variant === 'shelf' && !showTopBinderClip ? 'top' : false}
       tapeKind={isKraft ? 'kraft' : 'washi-dots'}
-      fastener={scatter.hasClip && (isFrontMost || variant === 'shelf') ? 'clip' : false}
-      fastenerTone="tomato"
+      fastener={showTopBinderClip ? 'binder-clip' : false}
+      fastenerClassName="-top-8 left-1/2 -ml-[22px] scale-85"
       shadow={isPeeking || isActive ? 'lift' : 'paper'}
       tilt={false}
       seed={`binder-${variant}:${sheet.id}`}
-      className={`relative flex flex-col justify-between ps-10 pe-4 ${
-        variant === 'cascade' ? 'h-full pt-2.5 pb-4' : 'min-h-[7.25rem] pt-3 pb-4'
+      className={`relative flex flex-col justify-between px-4 ${
+        variant === 'cascade' ? 'h-full pt-3 pb-4' : 'min-h-[7.25rem] pt-3.5 pb-4'
       }`}
     >
-      <BinderPunchHoles count={variant === 'cascade' ? 3 : 2} />
-      {sheet.stock !== 'lined' && (
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-2 start-8 border-s border-rule-red/55"
-        />
-      )}
-
       {variant === 'shelf' && isActive && (
         <span
           aria-hidden="true"
@@ -172,7 +142,7 @@ export function BinderSheetItem({
         <div className="flex shrink-0 items-center gap-1.5">
           {variant === 'cascade' && isPeeking ? (
             <Badge variant="secondary" size="sm" seed={`peek-go:${sheet.id}`}>
-              再点打开整张纸 →
+              再点展开 →
             </Badge>
           ) : (
             !(variant === 'shelf' && isActive) && (
@@ -188,7 +158,7 @@ export function BinderSheetItem({
                 seed={`b-chip:${sheet.id}`}
               >
                 {sheet.shareMeta
-                  ? `协作 v${sheet.shareMeta.rev}`
+                  ? `中继 v${sheet.shareMeta.rev}`
                   : sheet.sheetKind === 'memo'
                     ? '普通备忘'
                     : BINDER_STOCK_BADGE[sheet.stock]}
@@ -225,10 +195,10 @@ export function BinderSheetItem({
           <div className="flex flex-wrap items-center justify-between gap-1 pt-1 text-xs">
             <span className="ll-num inline-flex items-center gap-1.5 text-ink-muted">
               {sheet.sheetKind === 'memo' ? (
-                <span>随笔备忘 · {sheet.blocks.length} 段</span>
+                <span>{sheet.blocks.length} 段内容</span>
               ) : (
                 <span>
-                  已勾 {done}/{todos.length} 项
+                  已完成 {done}/{todos.length}
                 </span>
               )}
               {sheet.dueAt && (
@@ -238,12 +208,6 @@ export function BinderSheetItem({
                 </span>
               )}
             </span>
-
-            {variant === 'cascade' && (
-              <span className="font-hand text-xs font-bold text-ink-you">
-                {isPeeking ? '再次轻点铺开活页 →' : '轻点抽起看内容'}
-              </span>
-            )}
           </div>
         </div>
 
@@ -261,8 +225,8 @@ export function BinderSheetItem({
         aria-label={
           variant === 'cascade'
             ? isPeeking
-              ? `再次点击进入活页：${sheet.title}`
-              : `抽起预览活页：${sheet.title}`
+              ? `打开活页：${sheet.title}`
+              : `预览活页：${sheet.title}`
             : `切换到活页：${sheet.title}`
         }
         onClick={onActivate}

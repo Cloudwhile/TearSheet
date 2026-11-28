@@ -65,7 +65,7 @@ import { SheetCanvas } from '@/components/sheet/SheetCanvas';
 import { ScrubConfirmBar } from '@/components/privacy/ScrubConfirmBar';
 import { TearShareModal } from '@/components/share/TearShareModal';
 
-const SHEETS_STORAGE_KEY = 'tearsheet_local_binder_v5';
+const SHEETS_STORAGE_KEY = 'tearsheet_local_binder_v6';
 const WORDS_STORAGE_KEY = 'tearsheet_custom_pii_words_v1';
 
 type DesktopStageView = 'sheet' | 'settings';
@@ -557,7 +557,7 @@ export function StudioPage() {
       id: `memo_${now.toString(36)}`,
       seed: Math.floor(Math.random() * 899999) + 100000,
       title: '新随笔备忘录',
-      subtitle: '无待办复选框的纯手写活页 · 划选任意文字即可调色改字号',
+      subtitle: '课堂摘抄、阅读灵感或会议纪要',
       sheetKind: 'memo',
       stock: 'lined',
       headerStamp: { label: '通知', tone: 'blue' },
@@ -569,7 +569,7 @@ export function StudioPage() {
           spans: [
             {
               kind: 'text',
-              text: '在这里自由记录课堂灵感、读书摘抄或会议纪要。双击段落可编辑文字，直接用鼠标或手指选中任意文字即可弹出悬浮样式工具栏。',
+              text: '在这里记录课堂灵感、读书摘抄或会议纪要。',
             },
           ],
         },
@@ -652,9 +652,8 @@ export function StudioPage() {
       as="div"
       objects={['pencil', 'clips', 'coffee', 'pins']}
       seed="tearsheet-studio"
-      className="min-h-dvh px-3.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-6 sm:px-6 lg:pb-12"
+      className="min-h-dvh px-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-6 sm:px-6 lg:pb-12"
     >
-      {/* Hidden file inputs */}
       <input
         ref={composerFileRef}
         type="file"
@@ -670,7 +669,6 @@ export function StudioPage() {
         className="hidden"
       />
 
-      {/* ==================== MOBILE WORKSPACE (`< lg`) ==================== */}
       {activeSheet && (
         <MobileBinderWorkspace
           sheets={sheets}
@@ -678,7 +676,6 @@ export function StudioPage() {
           mobileView={mobileView}
           settingsSubPage={settingsSubPage}
           onChangeSettingsSubPage={setSettingsSubPage}
-          hasVaultAudit={Boolean(lastAudit && lastAudit.vaultEntries.length > 0)}
           tearingAnim={tearingAnim}
           tearResetKey={tearResetKey}
           statusBanner={statusBanner}
@@ -731,26 +728,13 @@ export function StudioPage() {
         >
           <TearSheetLogo
             variant="full"
-            badgeText="Android + Web Sync"
-            subtitle="端侧先洗后传 · 手绘活页落纸 · 免登录撕页实时协作"
+            subtitle="手绘活页便笺 · 限时图文中继"
           />
 
           <nav aria-label="桌面端顶部操作栏" className="flex items-center gap-2">
             <Button
               type="button"
-              variant={desktopStage === 'settings' && settingsSubPage === 'inspector' ? 'secondary' : 'outline'}
-              size="sm"
-              seed="btn-top-inspector"
-              onClick={() => openDesktopSettings('inspector')}
-              className="min-h-10 px-3"
-            >
-              <Icon name="shield-check" size={16} className="text-green" />
-              脱敏透视
-            </Button>
-
-            <Button
-              type="button"
-              variant={desktopStage === 'settings' && settingsSubPage !== 'inspector' ? 'secondary' : 'outline'}
+              variant={desktopStage === 'settings' ? 'secondary' : 'outline'}
               size="sm"
               seed="btn-top-settings"
               aria-current={desktopStage === 'settings' ? 'page' : undefined}
@@ -905,7 +889,7 @@ export function StudioPage() {
                 className="w-full justify-center text-[15px]"
               >
                 <Icon name="sparkles" size={16} />
-                乱序入纸（端侧脱敏落纸）
+                乱序入纸
               </Button>
             </Paper>
 
@@ -1038,10 +1022,10 @@ export function StudioPage() {
           <DrawerHeader className="pb-1.5">
             <DrawerTitle className="inline-flex items-center gap-1.5">
               <Icon name="sparkles" size={18} />
-              乱序入纸 · 端侧先洗后传
+              乱序入纸
             </DrawerTitle>
             <DrawerDescription className="font-hand text-xs text-ink-soft sm:text-sm">
-              随手粘贴杂乱微信群通知、采买清单或拍照，手机号/身份证/学号将在本机替换为占位符后再排版
+              粘贴通知、清单草稿或添加图片，自动遮蔽敏感信息并整理成页
             </DrawerDescription>
           </DrawerHeader>
 
@@ -1143,7 +1127,7 @@ export function StudioPage() {
                     className="min-h-11"
                   >
                     <Icon name="camera" size={16} />
-                    拍照/选图（抹 EXIF）
+                    添加图片
                   </Button>
 
                   <NativeSelect
@@ -1153,12 +1137,12 @@ export function StudioPage() {
                     onChange={(e) => setPreferredStock(e.target.value as PaperStock)}
                     className="h-11"
                   >
-                    <NativeSelectOption value="lined">落纸：螺旋活页</NativeSelectOption>
-                    <NativeSelectOption value="receipt">落纸：锯齿小票</NativeSelectOption>
-                    <NativeSelectOption value="grid">落纸：抹茶方格</NativeSelectOption>
-                    <NativeSelectOption value="dot">落纸：点阵卡片</NativeSelectOption>
+                    <NativeSelectOption value="lined">横线活页</NativeSelectOption>
+                    <NativeSelectOption value="receipt">锯齿小票</NativeSelectOption>
+                    <NativeSelectOption value="grid">抹茶方格</NativeSelectOption>
+                    <NativeSelectOption value="dot">点阵卡片</NativeSelectOption>
                     <NativeSelectOption value="confidential_kraft">
-                      落纸：机密牛皮纸
+                      机密牛皮纸
                     </NativeSelectOption>
                   </NativeSelect>
                 </div>
@@ -1173,7 +1157,7 @@ export function StudioPage() {
                   className="min-h-11 w-full sm:w-auto"
                 >
                   <Icon name="sparkles" size={16} />
-                  {busyStructuring ? '端侧脱敏排版中…' : '端侧脱敏并落纸'}
+                  {busyStructuring ? '整理中…' : '整理落纸'}
                 </Button>
               </div>
             )}

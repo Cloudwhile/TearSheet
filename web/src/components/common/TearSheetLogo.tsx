@@ -33,85 +33,52 @@ export function TearSheetLogoMark({
         strokeLinejoin="round"
         className="overflow-visible [filter:drop-shadow(0_1.5px_2px_rgb(58_44_30/0.22))]"
       >
-        {/* Upper Spiral Sheet (tilted -3.5 deg) */}
-        <g transform="rotate(-3.5 20 17)">
-          {/* Cream paper body with jagged hand-torn bottom edge */}
+        {/* Top Clamped Stub + Single Center Binder Clip */}
+        <g transform="rotate(-1.8 20 8)">
           <path
-            d="M9.6 5.4C16.2 5.1 25.2 5.2 32.4 5.5C33.0 5.5 33.4 6.0 33.4 6.6L33.2 24.6L30.1 23.3L27.0 25.0L23.7 23.5L20.4 25.1L17.1 23.4L13.7 24.9L9.5 23.9L9.6 6.4Z"
-            fill="var(--ll-photo)"
-            stroke="var(--ll-ink)"
-            strokeWidth="1.75"
-          />
-
-          {/* Warm terracotta top header band */}
-          <path
-            d="M9.6 6.4C9.6 5.7 10.1 5.4 10.7 5.4L32.3 5.5C32.9 5.5 33.4 5.9 33.4 6.6L33.3 10.5L9.6 10.4Z"
+            d="M8.6 6.2C15.5 5.9 24.8 6.0 31.4 6.2C32.0 6.2 32.4 6.6 32.4 7.2L32.3 11.4L28.8 10.4L25.2 11.8L21.5 10.3L17.9 11.9L14.2 10.4L10.8 11.7L8.5 10.9L8.6 7.0Z"
             fill="var(--ll-marker)"
-          />
-          <path
-            d="M9.6 10.5L33.3 10.5"
-            stroke="var(--ll-ink)"
-            strokeWidth="1.55"
-          />
-
-          {/* Subtle red vertical margin rule */}
-          <path
-            d="M13.3 10.8L13.2 24.1"
-            stroke="var(--ll-rule-red)"
-            strokeWidth="0.95"
-            opacity="0.75"
-          />
-
-          {/* Warm yellow highlighter swipe behind first todo */}
-          <path
-            d="M15.2 15.1L29.6 14.9"
-            stroke="var(--ll-hi)"
-            strokeWidth="3.6"
-          />
-
-          {/* Forest-green checkmark + ballpoint-blue handwritten lines */}
-          <path
-            d="M14.7 15.0L16.1 16.4L18.6 13.5"
-            stroke="var(--ll-green)"
-            strokeWidth="1.8"
-          />
-          <path
-            d="M20.6 15.0L29.7 14.9M15.0 19.5L27.2 19.4"
-            stroke="var(--ll-ink-you)"
-            strokeWidth="1.7"
-          />
-
-          {/* 4 Wire spiral binder rings along left spine */}
-          <circle cx="11.3" cy="8.1" r="0.95" fill="var(--ll-ink)" />
-          <circle cx="11.3" cy="13.0" r="0.95" fill="var(--ll-ink)" />
-          <circle cx="11.3" cy="17.9" r="0.95" fill="var(--ll-ink)" />
-          <circle cx="11.3" cy="22.4" r="0.95" fill="var(--ll-ink)" />
-          <path
-            d="M11.1 7.8C6.5 7.2 6.5 9.6 10.9 9.0M11.1 12.7C6.5 12.1 6.5 14.5 10.9 13.9M11.1 17.6C6.5 17.0 6.5 19.4 10.9 18.8M11.1 22.1C6.5 21.5 6.5 23.9 10.9 23.3"
-            stroke="var(--ll-ink)"
-            strokeWidth="1.45"
-          />
-        </g>
-
-        {/* Freshly Torn-Off Bottom Stub (angled +4.8 deg — "撕下一截落纸") */}
-        <g transform="rotate(4.8 22 31.5)">
-          <path
-            d="M10.8 28.4L14.3 29.6L17.7 27.9L21.0 29.5L24.3 27.8L27.7 29.4L30.8 27.9L33.7 29.0L33.5 34.3C33.5 34.9 33.0 35.3 32.4 35.3L11.8 35.1C11.2 35.1 10.7 34.6 10.7 34.0Z"
-            fill="var(--ll-card)"
             stroke="var(--ll-ink)"
             strokeWidth="1.65"
           />
-          {/* Perforated tear dashes + small stamp mark on torn stub */}
+          {/* Binder clip wire handles & steel body centered at top */}
           <path
-            d="M14.2 32.1L24.6 32.2"
-            stroke="var(--ll-red)"
+            d="M17.2 4.6L18.2 1.8H21.8L22.8 4.6"
+            stroke="var(--ll-ink)"
             strokeWidth="1.45"
-            strokeDasharray="1.9 2.3"
+          />
+          <rect
+            x="15.6"
+            y="4.4"
+            width="8.8"
+            height="4.3"
+            rx="1"
+            fill="var(--ll-ink)"
+          />
+        </g>
+
+        {/* Torn-Off Lower Paper Sheet */}
+        <g transform="rotate(2.8 20 24)">
+          <path
+            d="M8.5 15.1L11.6 16.3L15.1 14.7L18.7 16.4L22.3 14.8L25.9 16.3L29.4 14.8L32.4 15.9L32.2 33.4C32.2 34.1 31.7 34.6 31.0 34.6L9.7 34.4C9.0 34.4 8.5 33.9 8.5 33.2Z"
+            fill="var(--ll-photo)"
+            stroke="var(--ll-ink)"
+            strokeWidth="1.7"
           />
           <path
-            d="M27.6 32.2L30.6 32.2"
-            stroke="var(--ll-marker)"
-            strokeWidth="2.3"
+            d="M12.2 21.3L28.6 21.1"
+            stroke="var(--ll-hi)"
+            strokeWidth="3.5"
+          />
+          <path
+            d="M11.8 21.2L13.3 22.7L16.0 19.6"
+            stroke="var(--ll-green)"
+            strokeWidth="1.85"
+          />
+          <path
+            d="M18.2 21.2L28.6 21.1M12.2 26.4L26.8 26.3M12.2 30.6L22.4 30.6"
+            stroke="var(--ll-ink-you)"
+            strokeWidth="1.65"
           />
         </g>
       </svg>
@@ -162,7 +129,7 @@ export function TearSheetLogo({
           )}
         </div>
         {subtitle && (
-          <p className="mt-0.5 truncate font-hand text-[12.5px] text-ink-muted">{subtitle}</p>
+          <p className="mt-0.5 font-hand text-[12.5px] leading-snug text-ink-muted">{subtitle}</p>
         )}
       </div>
     </div>

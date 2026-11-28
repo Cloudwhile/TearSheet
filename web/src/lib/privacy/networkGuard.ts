@@ -3,7 +3,7 @@ import type { TearSheet } from '@/types/sheet';
 export class ConfidentialSheetNetworkBlockedError extends Error {
   readonly code = 'CONFIDENTIAL_NETWORK_BLOCKED';
   constructor(action: string) {
-    super(`私密活页硬阻断生效：「机密牛皮纸」模式下已从代码层禁止执行网络操作 (${action})`);
+    super(`机密牛皮纸模式下禁止执行网络操作 (${action})`);
     this.name = 'ConfidentialSheetNetworkBlockedError';
   }
 }

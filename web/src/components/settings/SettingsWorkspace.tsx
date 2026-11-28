@@ -329,9 +329,9 @@ export function SettingsWorkspace({
     },
     {
       id: 'inspector',
-      title: '端侧四层脱敏透视台',
-      desc: '实时核验发往大模型的占位符报文，以及撕下分享上传 PostgreSQL 前裁剪后的 JSON',
-      badge: '零明文自证',
+      title: '隐私脱敏核验',
+      desc: '查看最近一次敏感文本替换结果，以及上传限时中继服前剥离后的报文',
+      badge: '本机核验',
       icon: 'shield-check',
       stock: 'graph',
       tilt: 0.42,
@@ -360,147 +360,127 @@ export function SettingsWorkspace({
     <div className="mx-auto w-full max-w-2xl space-y-4">
       <Paper
         as="nav"
-        aria-label="设置页层级导航"
+        aria-label="设置页导航"
         stock="paper"
         rules="none"
         edge={{ bottom: 'torn' }}
         shadow="slip"
         tilt={false}
         seed={`settings-breadcrumb:${subPage}`}
-        className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-3"
+        className="flex items-center justify-between gap-2 px-4 pt-2.5 pb-3"
       >
         {subPage === 'hub' ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            seed="settings-exit-btn"
-            onClick={onBackToWorkspace}
-            className="min-h-9 px-2.5 text-sm"
-          >
-            <Icon name="arrow-left" size={15} />
-            返回活页
-          </Button>
+          <>
+            <h1 className="flex items-center gap-2 font-script text-[1.45rem] leading-none font-bold text-ink">
+              <Icon name="settings" size={19} className="text-ink" />
+              设置
+            </h1>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              seed="settings-exit-btn"
+              onClick={onBackToWorkspace}
+              className="hidden min-h-9 px-2.5 text-sm lg:inline-flex"
+            >
+              <Icon name="arrow-left" size={15} />
+              返回活页
+            </Button>
+          </>
         ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            seed="settings-back-hub-btn"
-            onClick={() => onChangeSubPage('hub')}
-            className="min-h-9 px-2.5 text-sm"
-          >
-            <Icon name="arrow-left" size={15} />
-            返回设置页
-          </Button>
-        )}
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              seed="settings-back-hub-btn"
+              onClick={() => onChangeSubPage('hub')}
+              className="min-h-9 px-2.5 text-sm"
+            >
+              <Icon name="arrow-left" size={15} />
+              返回设置
+            </Button>
 
-        <span className="font-script text-lg font-bold text-ink">
-          {subPage === 'hub'
-            ? '设置与偏好'
-            : hubEntries.find((e) => e.id === subPage)?.title ?? '设置详情'}
-        </span>
+            <span className="font-script text-lg font-bold text-ink">
+              {hubEntries.find((e) => e.id === subPage)?.title ?? '设置详情'}
+            </span>
 
-        {subPage !== 'hub' ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            seed="settings-quick-desk"
-            onClick={onBackToWorkspace}
-          >
-            回到活页
-          </Button>
-        ) : (
-          <Badge variant="outline" size="sm" seed="settings-count-chip">
-            6 项功能入口
-          </Badge>
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              seed="settings-quick-desk"
+              onClick={onBackToWorkspace}
+              className="hidden lg:inline-flex"
+            >
+              返回活页
+            </Button>
+          </>
         )}
       </Paper>
 
       {subPage === 'hub' && (
-        <div className="space-y-3.5">
-          <Paper
-            stock="paper"
-            rules="ruled"
-            edge={{ bottom: 'torn' }}
-            tape="top"
-            shadow="paper"
-            tilt={0.14}
-            seed="settings-hub-intro"
-            className="px-5 pt-5 pb-5 ps-11"
-          >
-            <h1 className="flex items-center gap-2 font-script text-[1.7rem] leading-8 font-bold text-ink">
-              <Icon name="settings" size={21} className="text-ink" />
-              落纸 · 工作台设置目录
-            </h1>
-            <p className="mt-1 font-hand text-sm text-ink-soft">
-              所有设置均按功能独立分装为单页活纸，保存在本机端侧，不以弹窗遮挡手写视线。
-            </p>
-          </Paper>
-
-          <ul
-            aria-label="设置功能分入口列表"
-            className="grid grid-cols-1 gap-3.5 px-1 pt-0.5"
-          >
-            {hubEntries.map((item) => (
-              <li key={item.id}>
-                <Paper
-                  stock={item.stock}
-                  rules="none"
-                  edge={{ bottom: 'torn' }}
-                  shadow="paper"
-                  tilt={item.tilt}
-                  seed={`settings-entry-card:${item.id}`}
-                  className="relative transition-transform duration-200 ease-settle hover:-translate-y-0.5"
+        <ul
+          aria-label="设置功能入口列表"
+          className="grid grid-cols-1 gap-3 px-0.5 pt-0.5"
+        >
+          {hubEntries.map((item) => (
+            <li key={item.id}>
+              <Paper
+                stock={item.stock}
+                rules="none"
+                edge={{ bottom: 'torn' }}
+                shadow="paper"
+                tilt={item.tilt}
+                seed={`settings-entry-card:${item.id}`}
+                className="relative transition-transform duration-200 ease-settle hover:-translate-y-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeSubPage(item.id)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 pt-3.5 pb-4 text-left sm:px-5"
                 >
-                  <button
-                    type="button"
-                    onClick={() => onChangeSubPage(item.id)}
-                    className="flex w-full cursor-pointer items-center justify-between gap-3 px-5 pt-4 pb-5 text-left"
-                  >
-                    <div className="flex min-w-0 flex-1 items-start gap-3">
-                      <span className="mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-xs bg-paper-shade/85 text-ink">
-                        <Icon name={item.icon} size={19} seed={`hub-ic:${item.id}`} />
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-script text-[1.28rem] leading-snug font-bold text-ink">
-                            {item.title}
-                          </span>
-                          <Badge variant="secondary" size="sm" seed={`hub-bg:${item.id}`}>
-                            {item.badge}
-                          </Badge>
-                        </div>
-                        <p className="mt-1 font-hand text-xs leading-5 text-ink-soft sm:text-sm">
-                          {item.desc}
-                        </p>
-                      </div>
-                    </div>
-
-                    <span className="shrink-0 text-ink-soft">
-                      <Icon name="chevron-right" size={18} seed={`hub-arr:${item.id}`} />
+                  <div className="flex min-w-0 flex-1 items-start gap-3">
+                    <span className="mt-0.5 inline-flex size-9 shrink-0 items-center justify-center rounded-xs bg-paper-shade/85 text-ink">
+                      <Icon name={item.icon} size={19} seed={`hub-ic:${item.id}`} />
                     </span>
-                  </button>
-                </Paper>
-              </li>
-            ))}
-          </ul>
-        </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-script text-[1.25rem] leading-snug font-bold text-ink">
+                          {item.title}
+                        </span>
+                        <Badge variant="secondary" size="sm" seed={`hub-bg:${item.id}`}>
+                          {item.badge}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 font-hand text-xs leading-5 text-ink-soft sm:text-sm">
+                        {item.desc}
+                      </p>
+                    </div>
+                  </div>
+
+                  <span className="shrink-0 text-ink-soft">
+                    <Icon name="chevron-right" size={18} seed={`hub-arr:${item.id}`} />
+                  </span>
+                </button>
+              </Paper>
+            </li>
+          ))}
+        </ul>
       )}
 
       {subPage === 'reminder' && (
         <Paper
           as="section"
           stock="paper"
-          rules="ruled"
+          rules="pad"
           edge={{ bottom: 'torn' }}
           tape="top"
           curl
           shadow="paper"
           tilt={0.16}
           seed="sheet-settings-reminder"
-          className="relative px-6 pt-7 pb-9 ps-12 sm:pe-9 sm:ps-14"
+          className="relative px-5 pt-7 pb-8 sm:px-8"
         >
           <form onSubmit={handleReminderSubmit} aria-labelledby={reminderHeadingId} className="space-y-5">
             <header className="flex flex-wrap items-start justify-between gap-2">
@@ -697,13 +677,13 @@ export function SettingsWorkspace({
                 AI 结构化落纸引擎
               </h1>
               <p className="mt-1 font-hand text-sm text-ink-soft">
-                选择杂乱文本「先洗后传」后的排版引擎：无论选择哪种模式，敏感原文都在本机端侧拦截为占位符。
+                选择文本整理引擎，敏感信息均在设备本地预先替换为占位符。
               </p>
             </header>
 
             <fieldset className="space-y-3">
               <legend className="font-hand text-sm font-bold text-ink">
-                选择端侧落纸排版引擎（2 选 1，中继服不参与任何 AI 推理）：
+                排版引擎模式：
               </legend>
 
               {[
@@ -954,7 +934,7 @@ export function SettingsWorkspace({
           <IndexCardContent className="space-y-4">
             <div>
               <h2 className="font-hand text-xs font-bold text-ink">
-                第一层：最近一次发往 AI 编排层的脱敏报文（原文仅驻留手机内存 VaultMap）
+                最近一次整理前脱敏报文
               </h2>
               {lastAudit ? (
                 <div className="mt-1.5 space-y-2">
@@ -987,7 +967,7 @@ export function SettingsWorkspace({
 
             <div>
               <h2 className="font-hand text-xs font-bold text-ink">
-                第二层：当前活页「{currentSheet.title}」上传限时中继服（Relay）前物理剥离后的报文
+                当前活页「{currentSheet.title}」上传中继服前的脱敏结构
               </h2>
               <Paper
                 stock="slip"
@@ -1102,20 +1082,20 @@ export function SettingsWorkspace({
           <Paper
             as="section"
             stock="paper"
-            rules="ruled"
+            rules="pad"
             edge={{ bottom: 'torn' }}
             tape="top"
             curl
             shadow="paper"
             tilt={-0.15}
             seed="sheet-settings-about-brand"
-            className="px-6 pt-6 pb-7 ps-11 sm:px-9 sm:ps-13"
+            className="px-5 pt-6 pb-7 sm:px-8"
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <TearSheetLogo
                 variant="full"
                 badgeText={`v${APP_VERSION}`}
-                subtitle="端侧先洗后传 · 手绘活页备忘 · 免登录撕页实时协作"
+                subtitle="手绘活页便笺 · 限时图文中继"
               />
               <Badge variant="secondary" seed="about-lic-badge">
                 {APP_LICENSE}

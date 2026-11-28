@@ -195,7 +195,7 @@ export async function renderSheetToHighResPng(
 
   const dpr = options?.dpr ?? 3;
   const W = 680;
-  const padX = 52;
+  const padX = 40;
   const contentW = W - padX * 2;
   const pal = STOCK_PALETTES[sheet.stock] ?? STOCK_PALETTES.lined;
   const fontStack = `'LXGW WenKai', 'LXGW WenKai Lite', '霞鹜文楷', 'Kaiti SC', serif`;
@@ -276,28 +276,23 @@ export async function renderSheetToHighResPng(
   ctx.shadowOffsetY = 10;
 
   ctx.beginPath();
-  // Clean top/right/bottom cut edges, deeply jagged & pitted LEFT torn spine ("左侧坑坑洼洼撕拉处")!
-  ctx.moveTo(sheetX + 6, sheetY);
-  ctx.lineTo(sheetX + sheetW, sheetY);
-  ctx.lineTo(sheetX + sheetW, sheetY + sheetH);
-  ctx.lineTo(sheetX + 6, sheetY + sheetH);
-
-  const leftRng = createSeededRng(sheet.seed ^ 0x5f3759df);
-  let ly = sheetY + sheetH;
-  while (ly > sheetY + 12) {
-    const relY = ly - sheetY;
-    // Ripped-open punch hole crater every ~48px
-    if (Math.round(relY) % 48 < 14) {
-      ctx.lineTo(sheetX + 6 + leftRng() * 3, ly);
-      ctx.lineTo(sheetX + 16 + leftRng() * 5, ly - 5);
-      ctx.lineTo(sheetX + 15 + leftRng() * 5, ly - 11);
-      ctx.lineTo(sheetX + 5 + leftRng() * 3, ly - 15);
-      ly -= 18;
+  const topRng = createSeededRng(sheet.seed ^ 0x5f3759df);
+  ctx.moveTo(sheetX, sheetY + 8);
+  let tx = sheetX + 6;
+  const clipL = sheetX + sheetW * 0.43;
+  const clipR = sheetX + sheetW * 0.57;
+  while (tx < sheetX + sheetW - 6) {
+    if (tx >= clipL && tx <= clipR) {
+      ctx.lineTo(tx, sheetY + 12 + topRng() * 6);
+      tx += 7 + topRng() * 5;
     } else {
-      ctx.lineTo(sheetX + 2 + leftRng() * 7, ly);
-      ly -= 5 + leftRng() * 5;
+      ctx.lineTo(tx, sheetY + 2 + topRng() * 7);
+      tx += 6 + topRng() * 7;
     }
   }
+  ctx.lineTo(sheetX + sheetW, sheetY + 6);
+  ctx.lineTo(sheetX + sheetW, sheetY + sheetH);
+  ctx.lineTo(sheetX, sheetY + sheetH);
   ctx.closePath();
   ctx.fillStyle = pal.paper;
   ctx.fill();

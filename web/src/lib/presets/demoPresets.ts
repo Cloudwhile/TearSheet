@@ -11,48 +11,46 @@ export interface MessySample {
 export const MESSY_INPUT_SAMPLES: MessySample[] = [
   {
     id: 'dorm_hotpot',
-    title: '302 宿舍周五火锅采买群聊',
-    badge: '含手机号/寝室门牌',
+    title: '宿舍周五火锅采买',
+    badge: '采购清单',
     preferredStock: 'receipt',
     rawText: `@所有人 周五晚上7点半在宿舍：西区紫荆3栋302室煮牛油火锅！
 大家顺路认领一下采买清单：
 1. 肥牛卷2盒 + 虾滑1份（预算 ¥68）
 2. 娃娃菜、金针菇、冻豆腐、宽粉
 3. 冰镇酸梅汤4瓶 + 一次性碗筷1包
-4. 骑手送达联系阿杰手机 13812345678，微信号：ajie_302room
-备注：买完直接在这张纸上打勾盖「我来买」，别买重啦！`,
+4. 骑手送达联系阿杰手机 13812345678，微信号：ajie_302room`,
   },
   {
     id: 'course_defense',
-    title: '软件工程课设终期联调分工',
-    badge: '含学号/邮箱脱敏',
+    title: '课设终期联调分工',
+    badge: '项目分工',
     preferredStock: 'grid',
     rawText: `软件工程终期联调冲刺分工
-明天下午2点前必须合入主分支！
+明天下午2点前合入主分支：
 - 系统架构图与接口文档定稿（组长学号：2023010842）
-- 端侧脱敏基准压测与集成回归验证
-- 打印3份纸质实验报告装订带去机房
-- 终版归档包抄送助教邮箱 ta_se2026@university.edu.cn
-注意：机房联调提前检查局域网连通性！`,
+- 基准压测与集成回归验证
+- 打印3份纸质实验报告带去机房
+- 归档包抄送助教邮箱 ta_se2026@university.edu.cn`,
   },
   {
     id: 'express_pickup',
-    title: '驿站快递代取与身份核验便签',
-    badge: '含身份证校验与取件码',
+    title: '驿站快递代取便签',
+    badge: '代取通知',
     preferredStock: 'lined',
     rawText: `麻烦顺路帮拿两个驿站快递
-- 菜鸟驿站3号柜，取件码：8-3-4029（生鲜冰袋今晚9点前必拿）
+- 菜鸟驿站3号柜，取件码：8-3-4029（生鲜冰袋今晚9点前拿）
 - 顺丰网点大件需核验尾号，备用联系 13987654321，身份证核验 110105199901012310
-- 顺淘宝普通订单号 202611270088991122 不用管（测试18位非身份证不误伤）`,
+- 普通网购订单号 202611270088991122 已签收`,
   },
   {
     id: 'private_vault',
-    title: '机密牛皮纸 · 个人服务器备忘',
-    badge: '代码层硬阻断外网',
+    title: '实验室服务器备忘',
+    badge: '仅存本机',
     preferredStock: 'confidential_kraft',
-    rawText: `个人自建节点维护备忘
-- 周日凌晨2点更新 SSL 通配符证书
-- 校内服务器门禁密码：774902，机柜钥匙在实验台第2抽屉
+    rawText: `节点维护备忘
+- 周日凌晨2点更新 SSL 证书
+- 实验楼机房门禁密码：774902，备用钥匙在第2抽屉
 - 备份库巡检与离线冷备盘归档`,
   },
 ];
@@ -64,7 +62,7 @@ export function createInitialDemoSheets(): TearSheet[] {
       id: 'sheet_demo_hotpot',
       seed: 20260302,
       title: '302 宿舍周五火锅采买单',
-      subtitle: '周五晚上 7:30 · 买完点复选框或盖「我来买」防撞车',
+      subtitle: '周五晚 7:30 · 买好打勾或盖章认领',
       sheetKind: 'checklist',
       dueAt: now + 90 * 60_000,
       stock: 'lined',
@@ -131,7 +129,7 @@ export function createInitialDemoSheets(): TearSheet[] {
           type: 'callout',
           calloutTone: 'yellow',
           spans: [
-            { kind: 'text', text: '外卖骑手送达宿舍：' },
+            { kind: 'text', text: '食材送达地址：' },
             {
               kind: 'redacted',
               text: '西区紫荆3栋302室',
@@ -140,7 +138,7 @@ export function createInitialDemoSheets(): TearSheet[] {
               piiType: 'address',
               tokenRef: '[ADDR_1]',
             },
-            { kind: 'text', text: '，联系手机 ' },
+            { kind: 'text', text: '，联系电话 ' },
             {
               kind: 'redacted',
               text: '13812345678',
@@ -160,8 +158,8 @@ export function createInitialDemoSheets(): TearSheet[] {
     {
       id: 'sheet_demo_defense',
       seed: 20260618,
-      title: '软工终期联调冲刺分工',
-      subtitle: '明晚 20:00 工程楼 B204 联调 · 合入主分支前逐项打勾',
+      title: '软工终期联调分工',
+      subtitle: '明晚 20:00 工程楼 B204 联调',
       stock: 'grid',
       headerStamp: { label: '分工', tone: 'blue' },
       stickers: [
@@ -175,7 +173,7 @@ export function createInitialDemoSheets(): TearSheet[] {
           checked: true,
           checkedBy: { nickname: '松针绿·阿杰', inkColor: '#3b7a4b', at: now - 120000 },
           spans: [
-            { kind: 'text', text: '系统架构图与接口说明文档定稿（组长学号 ' },
+            { kind: 'text', text: '架构图与接口说明文档定稿（组长学号 ' },
             {
               kind: 'redacted',
               text: '2023010842',
@@ -193,8 +191,8 @@ export function createInitialDemoSheets(): TearSheet[] {
           type: 'todo',
           checked: false,
           spans: [
-            { kind: 'text', text: '端侧脱敏基准压测与 ' },
-            { kind: 'highlight', text: '全链路集成验证', color: 'blue' },
+            { kind: 'text', text: '基准压测与 ' },
+            { kind: 'highlight', text: '全链路联调', color: 'blue' },
           ],
           stamps: [],
         },
@@ -202,7 +200,7 @@ export function createInitialDemoSheets(): TearSheet[] {
           id: 'b_df_3',
           type: 'todo',
           checked: false,
-          spans: [{ kind: 'text', text: '打印 3 份纸质实验报告装订带去机房' }],
+          spans: [{ kind: 'text', text: '打印 3 份纸质实验报告带去机房' }],
           stamps: [],
         },
       ],
@@ -212,8 +210,8 @@ export function createInitialDemoSheets(): TearSheet[] {
     {
       id: 'sheet_demo_memo',
       seed: 20260815,
-      title: '图书馆窗边 · 读书与灵感随笔',
-      subtitle: '无待办清单的纯手写普通备忘录 · 划选任意文字可自由调色改字号',
+      title: '图书馆窗边 · 读书随笔',
+      subtitle: '周三午后摘录与组会灵感',
       sheetKind: 'memo',
       stock: 'dot',
       headerStamp: { label: '通知', tone: 'blue' },
@@ -223,18 +221,18 @@ export function createInitialDemoSheets(): TearSheet[] {
           id: 'b_mm_1',
           type: 'note',
           spans: [
-            { kind: 'text', text: '把备忘录做回一张真正安静的纸：不需要死板的对话框，随手写下' },
-            { kind: 'highlight', text: '灵感摘录与课堂笔记', color: 'yellow', bold: true },
-            { kind: 'text', text: '，选中任意几个字就能直接改颜色、字号或加下划线。' },
+            { kind: 'text', text: '好的工具应当像桌上一叠安静的便笺纸，随手记录' },
+            { kind: 'highlight', text: '阅读摘抄与课堂笔记', color: 'yellow', bold: true },
+            { kind: 'text', text: '，重点处用彩笔轻轻标出。' },
           ],
         },
         {
           id: 'b_mm_2',
           type: 'note',
           spans: [
-            { kind: 'text', text: '下周组会讨论重点：' },
-            { kind: 'text', text: '端侧脱敏引擎零明文上云', bold: true, underline: true, textColor: '#2c4f9e' },
-            { kind: 'text', text: '，以及从活页本左侧撕下分享的真实纸张触感。' },
+            { kind: 'text', text: '下周分享主题：' },
+            { kind: 'text', text: '本地优先与限时中继协作', bold: true, underline: true, textColor: '#2c4f9e' },
+            { kind: 'text', text: '，需要同步给同伴时从顶端夹子处撕下即可。' },
           ],
         },
       ],
@@ -244,8 +242,8 @@ export function createInitialDemoSheets(): TearSheet[] {
     {
       id: 'sheet_demo_private',
       seed: 20260999,
-      title: '机密牛皮纸 · 实验室维护手记',
-      subtitle: '私密活页锁已启用 · 任何云端请求均被代码层硬阻断',
+      title: '实验室维护手记',
+      subtitle: '节点巡检与机柜备份记录',
       stock: 'confidential_kraft',
       headerStamp: { label: '机密', tone: 'red' },
       stickers: [
@@ -259,7 +257,7 @@ export function createInitialDemoSheets(): TearSheet[] {
           checked: false,
           spans: [
             { kind: 'highlight', text: '周日凌晨2:00', color: 'orange' },
-            { kind: 'text', text: ' 轮换内网通配符证书并验证冷备盘' },
+            { kind: 'text', text: ' 轮换内网证书并核验冷备盘' },
           ],
           stamps: [],
         },
@@ -276,7 +274,6 @@ export function createInitialDemoSheets(): TearSheet[] {
               piiType: 'pickup_code',
               tokenRef: '[PICKUP_1]',
             },
-            { kind: 'text', text: '（仅机主本机轻点胶带可揭开）' },
           ],
           stamps: [],
         },

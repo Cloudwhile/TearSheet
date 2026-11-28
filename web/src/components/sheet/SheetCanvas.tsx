@@ -12,7 +12,6 @@ import {
   RubberStamp,
   StickerDecoration,
 } from '@/components/ink/PaperPrimitives';
-import { Notebook, NotebookPage, NotebookTitle } from '@/components/ui/notebook';
 import { Paper } from '@/components/ui/paper';
 import { StickyNote, StickyNoteContent } from '@/components/ui/sticky-note';
 import { ReceiptDivider } from '@/components/ui/receipt';
@@ -29,9 +28,10 @@ import {
 } from './SelectionStyleTooltip';
 import { DeadlinePopover } from './DeadlinePopover';
 import {
-  LeftSpineTearPullHandle,
-  TornLeftPaperEdgeOverlay,
-} from './LeftTornSpineEdge';
+  StationaryTopClipStub,
+  TopPerforationPullZone,
+  TornTopPaperEdgeOverlay,
+} from './TopClipTearEdge';
 
 interface SheetCanvasProps {
   sheet: TearSheet;
@@ -52,7 +52,7 @@ interface SheetCanvasProps {
 }
 
 export const STOCK_LABELS: Array<{ id: PaperStock; label: string; isSecret?: boolean }> = [
-  { id: 'lined', label: '螺旋活页' },
+  { id: 'lined', label: '横线活页' },
   { id: 'receipt', label: '锯齿小票' },
   { id: 'grid', label: '抹茶方格' },
   { id: 'dot', label: '点阵卡片' },
@@ -76,7 +76,6 @@ function computeCharOffsetInBlock(
   if (!el || !el.hasAttribute('data-char-start')) return null;
 
   const base = Number(el.getAttribute('data-char-start') ?? 0);
-  // Count code points from start of `el` up to `(node, nodeOffset)`
   const range = document.createRange();
   range.selectNodeContents(el);
   try {
@@ -113,7 +112,6 @@ export function SheetCanvas({
   const [noteDraft, setNoteDraft] = useState('');
   const [activeSelection, setActiveSelection] = useState<ActiveTextSelection | null>(null);
 
-  // Long-press Drag-to-Reorder state (snapshots untransformed row midpoints on start so both upward AND downward drags work!)
   const [dragState, setDragState] = useState<{
     blockId: string;
     fromIdx: number;
@@ -127,14 +125,13 @@ export function SheetCanvas({
   const canPeekRedacted = mode === 'owner';
   const sheetKind: SheetKind = sheet.sheetKind ?? 'checklist';
   const isMemoMode = sheetKind === 'memo';
-  const isTornFromLeft =
+  const isTornFromTop =
     tearingAnim || mode === 'collaborator' || Boolean(sheet.shareMeta);
 
   const todoBlocks = sheet.blocks.filter((b) => b.type === 'todo');
   const doneCount = todoBlocks.filter((b) => b.checked).length;
   const allDone = !isMemoMode && todoBlocks.length > 0 && doneCount === todoBlocks.length;
 
-  // Detect DOM text selection inside any `[data-block-id]` block to pop up SelectionStyleTooltip
   const inspectDomSelection = useCallback(() => {
     if (!editable) return;
     const root = sheetRootRef.current;
@@ -190,7 +187,6 @@ export function SheetCanvas({
     if (!editable) return;
     const onSelChange = () => {
       const sel = window.getSelection();
-      // If user clicked outside tooltip and collapsed selection (not inside an input with selection), dismiss
       const activeEl = document.activeElement;
       const inInput =
         activeEl instanceof HTMLInputElement || activeEl instanceof HTMLTextAreaElement;
@@ -224,7 +220,6 @@ export function SheetCanvas({
     }
   };
 
-  // Long-press Drag-to-Reorder pointer move/up listeners
   const handleStartDragReorder = useCallback(
     (blockId: string, _pointerId: number, clientY: number) => {
       const fromIdx = sheet.blocks.findIndex((b) => b.id === blockId);
@@ -260,14 +255,12 @@ export function SheetCanvas({
       const mids = dragState.midpoints;
       if (mids.length > 0) {
         if (dy > 0) {
-          // Dragging downward: advance past every row whose untransformed midpoint is above pointer
           for (let i = dragState.fromIdx + 1; i < mids.length; i++) {
             if (e.clientY > mids[i]) {
               nextToIdx = i;
             }
           }
         } else if (dy < 0) {
-          // Dragging upward: move above every row whose untransformed midpoint is below pointer
           for (let i = dragState.fromIdx - 1; i >= 0; i--) {
             if (e.clientY < mids[i]) {
               nextToIdx = i;
@@ -296,7 +289,7 @@ export function SheetCanvas({
               blocks: nextBlocks,
             };
           });
-          setLiveStatus(`已拖动调整至第 ${curr.toIdx + 1} 行`);
+          setLiveStatus(`已调整至第 ${curr.toIdx + 1} 行`);
         }
         return null;
       });
@@ -431,7 +424,7 @@ export function SheetCanvas({
           id: `cal_${Date.now().toString(36)}`,
           type: 'callout',
           calloutTone: 'yellow',
-          spans: [{ kind: 'text', text: '重点便签备注（双击编辑文字，选中文字可自由调色与字号）' }],
+          spans: [{ kind: 'text', text: '写下重点备注…' }],
         },
       ],
     }));
@@ -462,47 +455,30 @@ export function SheetCanvas({
 
   const sheetInnerBody = (
     <>
-      {/* Confidential Kraft hard network-lock banner */}
+      {!isTornFromTop && (
+        <TopPerforationPullZone
+          enabled={editable && sheet.stock !== 'confidential_kraft'}
+          onTearFromTop={onRequestTearShare}
+        />
+      )}
+
       {sheet.stock === 'confidential_kraft' && (
         <Paper
           stock="sticky-orange"
           rules="none"
           shadow="sticky"
-          tilt={-0.3}
+          tilt={-0.25}
           seed={`kraft-lock:${sheet.seed}`}
-          className="mb-4 flex items-center gap-2.5 px-3.5 py-2.5 font-hand text-sm font-bold text-ink"
+          className="mb-3.5 inline-flex items-center gap-2 px-3 py-1.5 font-hand text-xs font-bold text-ink"
         >
-          <Icon name="lock" size={16} className="shrink-0 text-red" />
-          <span>私密活页锁已锁定：代码层硬阻断一切 AI 外发与短链上传，100% 留存本机</span>
+          <Icon name="lock" size={14} className="shrink-0 text-red" />
+          <span>机密牛皮纸 · 仅保存在本机</span>
         </Paper>
       )}
 
-      {/* Header: Title + Subtitle + Sheet Deadline + Checklist/Memo Mode Switch + Stamp */}
       <header className="relative pb-2">
         <div className="min-w-0">
-          {sheet.stock === 'lined' && !isTornFromLeft ? (
-            <NotebookTitle className="text-[1.65rem] sm:text-[1.95rem]">
-              {editable ? (
-                <textarea
-                  rows={1}
-                  value={sheet.title}
-                  onChange={(e) =>
-                    onUpdateSheet?.((prev) => ({
-                      ...prev,
-                      title: e.target.value.replace(/\r?\n/g, ''),
-                      updatedAt: Date.now(),
-                    }))
-                  }
-                  aria-label="活页标题"
-                  className="block w-full resize-none overflow-hidden field-sizing-content bg-transparent font-script text-[1.65rem] leading-8 font-bold text-ink focus:outline-none sm:text-[1.95rem]"
-                />
-              ) : (
-                <span id={listHeadingId} tabIndex={-1} className="block break-words">
-                  {sheet.title}
-                </span>
-              )}
-            </NotebookTitle>
-          ) : editable ? (
+          {editable ? (
             <textarea
               rows={1}
               value={sheet.title}
@@ -537,7 +513,7 @@ export function SheetCanvas({
                   updatedAt: Date.now(),
                 }))
               }
-              placeholder="写下时间、地点或轻备注…"
+              placeholder="添加时间、地点或简短备注…"
               aria-label="活页副标题"
               className="mt-1 w-full bg-transparent font-hand text-[14.5px] text-ink-soft placeholder:text-pencil-text focus:outline-none"
             />
@@ -548,10 +524,8 @@ export function SheetCanvas({
           )}
         </div>
 
-        {/* Sheet-Level Deadline + Progress/Memo Mode Row */}
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
-            {/* Sheet-level Deadline Picker (`为每张活页可以选择设置截止时间`) */}
             <DeadlinePopover
               dueAt={sheet.dueAt}
               onChangeDueAt={(nextDue) =>
@@ -567,7 +541,6 @@ export function SheetCanvas({
               labelPrefix="整页截止"
             />
 
-            {/* Progress bar only in Checklist mode (hidden in Plain Memo mode!) */}
             {!isMemoMode && todoBlocks.length > 0 && (
               <div className="flex items-center gap-2">
                 <Progress
@@ -619,7 +592,6 @@ export function SheetCanvas({
         {sheet.stock === 'receipt' && <ReceiptDivider className="mt-3" />}
       </header>
 
-      {/* Content Blocks (Checklist Todo Rows OR Plain Memo Paragraphs) */}
       <ul
         ref={listContainerRef}
         role="list"
@@ -750,15 +722,16 @@ export function SheetCanvas({
                         {sheet.blocks.length > 1 && (
                           <button
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              onUndoableDelete?.(block);
                               onUpdateSheet?.((prev) => ({
                                 ...prev,
                                 updatedAt: Date.now(),
                                 blocks: prev.blocks.filter((b) => b.id !== block.id),
-                              }))
-                            }
-                            aria-label="移除此便签块"
-                            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-red/80 hover:bg-black/8 hover:text-red"
+                              }));
+                            }}
+                            aria-label="撕除便签段落"
+                            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-xs text-ink-soft hover:bg-red/12 hover:text-red"
                           >
                             <Icon name="trash" size={14} />
                           </button>
@@ -771,16 +744,16 @@ export function SheetCanvas({
             );
           }
 
-          if (block.type === 'note') {
+          if (isMemoMode || block.type === 'note') {
+            const plainTxt = (block.spans ?? []).map((s) => s.text ?? '').join('');
+            const isEditingThis = editingNoteId === block.id;
             const hasRedacted = (block.spans ?? []).some(
               (s) => s.kind === 'redacted' || s.masked,
             );
-            const plainTxt = (block.spans ?? []).map((s) => s.text ?? '').join('');
-            const isEditingThis = editingNoteId === block.id;
             return (
               <li
                 key={block.id}
-                className="group my-1.5 py-1 font-hand text-[17px] leading-8 text-ink"
+                className="group/memo relative py-1.5"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div
@@ -790,11 +763,11 @@ export function SheetCanvas({
                       setNoteDraft(plainTxt);
                       setEditingNoteId(block.id);
                     }}
-                    className="min-w-0 flex-1 whitespace-pre-wrap"
+                    className="min-w-0 flex-1 font-hand text-[17.5px] leading-8 whitespace-pre-wrap text-ink"
                   >
                     {isEditingThis ? (
                       <textarea
-                        rows={2}
+                        rows={3}
                         autoFocus
                         value={noteDraft}
                         onChange={(e) => setNoteDraft(e.target.value)}
@@ -803,18 +776,24 @@ export function SheetCanvas({
                           const s = el.selectionStart ?? 0;
                           const end = el.selectionEnd ?? 0;
                           if (end > s) {
+                            const rect = el.getBoundingClientRect();
                             setActiveSelection({
                               blockId: block.id,
                               startOffset: s,
                               endOffset: end,
                               selectedText: el.value.slice(s, end),
-                              anchorRect: el.getBoundingClientRect(),
+                              anchorRect: {
+                                left: rect.left,
+                                top: rect.top,
+                                width: rect.width,
+                                bottom: rect.bottom,
+                              },
                             });
                           }
                         }}
                         onBlur={() => {
                           setEditingNoteId(null);
-                          if (noteDraft.trim() && noteDraft !== plainTxt) {
+                          if (noteDraft.trim()) {
                             onUpdateSheet?.((prev) => ({
                               ...prev,
                               updatedAt: Date.now(),
@@ -826,8 +805,8 @@ export function SheetCanvas({
                             }));
                           }
                         }}
-                        aria-label="编辑备忘录正文段落"
-                        className="w-full resize-none field-sizing-content border-b border-ink-you bg-transparent font-hand text-[17px] leading-8 text-ink focus:outline-none"
+                        aria-label="编辑备忘录段落"
+                        className="w-full resize-none field-sizing-content border-b border-ink-you bg-transparent font-hand text-[17.5px] leading-8 text-ink focus:outline-none"
                       />
                     ) : (
                       renderOffsetSpans(block, blockSeed)
@@ -835,7 +814,7 @@ export function SheetCanvas({
                   </div>
 
                   {editable && !isEditingThis && (
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-75 group-hover:opacity-100">
+                    <div className="flex shrink-0 items-center gap-0.5 opacity-80 transition-opacity group-hover/memo:opacity-100">
                       {!hasRedacted && (
                         <button
                           type="button"
@@ -843,8 +822,7 @@ export function SheetCanvas({
                             setNoteDraft(plainTxt);
                             setEditingNoteId(block.id);
                           }}
-                          title="编辑此段文字（选中文字可弹出悬浮样式工具栏）"
-                          aria-label="编辑备忘段落"
+                          aria-label="编辑段落文字"
                           className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-pencil-text hover:bg-ink/6 hover:text-ink"
                         >
                           <Icon name="pencil" size={14} />
@@ -853,15 +831,15 @@ export function SheetCanvas({
                       {sheet.blocks.length > 1 && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            onUndoableDelete?.(block);
                             onUpdateSheet?.((prev) => ({
                               ...prev,
                               updatedAt: Date.now(),
                               blocks: prev.blocks.filter((b) => b.id !== block.id),
-                            }))
-                          }
-                          title="撕除此段"
-                          aria-label="删除备忘段落"
+                            }));
+                          }}
+                          aria-label="撕除此段"
                           className="inline-flex size-8 cursor-pointer items-center justify-center rounded-xs text-pencil-text hover:bg-red/10 hover:text-red"
                         >
                           <Icon name="trash" size={14} />
@@ -886,29 +864,25 @@ export function SheetCanvas({
               onChangeLeadMinutes={onChangeLeadMinutes}
               isDragging={isBeingDragged}
               anyDragging={Boolean(dragState)}
-              dragTranslateY={isBeingDragged ? dragState?.deltaY ?? 0 : 0}
+              dragTranslateY={isBeingDragged ? dragState!.deltaY : 0}
               showDropLineAbove={showDropAbove}
               showDropLineBelow={showDropBelow}
               onStartDragReorder={editable ? handleStartDragReorder : undefined}
-              onToggle={(next) => handleToggleTodo(block, next)}
-              onChangeDueAt={
-                editable
-                  ? (nextDue) =>
-                      onUpdateSheet?.((prev) => ({
-                        ...prev,
-                        updatedAt: Date.now(),
-                        blocks: prev.blocks.map((b) =>
-                          b.id === block.id ? { ...b, dueAt: nextDue } : b,
-                        ),
-                      }))
-                  : undefined
+              onToggle={(checked) => handleToggleTodo(block, checked)}
+              onChangeDueAt={(nextDueAt) =>
+                onUpdateSheet?.((prev) => ({
+                  ...prev,
+                  updatedAt: Date.now(),
+                  blocks: prev.blocks.map((b) =>
+                    b.id === block.id ? { ...b, dueAt: nextDueAt } : b,
+                  ),
+                }))
               }
-              onStamp={(label, color) => handleStampBlock(block.id, label, color)}
               onDelete={
-                editable
+                editable && sheet.blocks.length > 1
                   ? () => {
-                      setLiveStatus('已撕除条目');
                       onUndoableDelete?.(block);
+                      setLiveStatus('已撕除一条待办');
                       onUpdateSheet?.((prev) => ({
                         ...prev,
                         updatedAt: Date.now(),
@@ -917,26 +891,22 @@ export function SheetCanvas({
                     }
                   : undefined
               }
-              onEditPlainText={
-                editable
-                  ? (newText) =>
-                      onUpdateSheet?.((prev) => ({
-                        ...prev,
-                        updatedAt: Date.now(),
-                        blocks: prev.blocks.map((b) =>
-                          b.id === block.id
-                            ? { ...b, spans: [{ kind: 'text', text: newText }] }
-                            : b,
-                        ),
-                      }))
-                  : undefined
+              onStamp={(label, color) => handleStampBlock(block.id, label, color)}
+              onEditPlainText={(newTxt) =>
+                onUpdateSheet?.((prev) => ({
+                  ...prev,
+                  updatedAt: Date.now(),
+                  blocks: prev.blocks.map((b) =>
+                    b.id === block.id ? { ...b, spans: [{ kind: 'text', text: newTxt }] } : b,
+                  ),
+                }))
               }
-              onInputTextSelect={(bId, s, end, selText, rect) =>
+              onInputTextSelect={(bId, s, end, txt, rect) =>
                 setActiveSelection({
                   blockId: bId,
                   startOffset: s,
                   endOffset: end,
-                  selectedText: selText,
+                  selectedText: txt,
                   anchorRect: {
                     left: rect.left,
                     top: rect.top,
@@ -950,33 +920,32 @@ export function SheetCanvas({
         })}
       </ul>
 
-      <p role="status" className="sr-only">
+      <div aria-live="polite" aria-atomic="true" className="sr-only">
         {liveStatus}
-      </p>
+      </div>
 
-      {/* Inline quick append bar (Adapts seamlessly between Checklist Mode & Plain Memo Mode!) */}
-      {(editable || allowGuestAppend) && (
-        <form onSubmit={submitAddEntry} className="mt-5 flex flex-wrap items-center gap-2 pt-1">
-          <div className="min-w-[12rem] flex-1">
+      {(editable || (mode === 'collaborator' && allowGuestAppend && !isMemoMode)) && (
+        <form onSubmit={submitAddEntry} className="mt-5 flex flex-wrap items-center gap-2 pt-2">
+          <div className="min-w-[11rem] flex-1">
             <Input
               type="text"
-              seed={`append:${sheet.seed}`}
+              seed={`add-in:${sheet.seed}`}
               value={newEntryText}
               onChange={(e) => setNewEntryText(e.target.value)}
               placeholder={
-                mode === 'collaborator'
-                  ? '顺手补一行采买/分工…'
-                  : isMemoMode
-                    ? '继续手写新一段随笔备忘（回车落纸）…'
-                    : '手写添一行待办（回车落纸）…'
+                editable
+                  ? isMemoMode
+                    ? '写下新的一段随笔备忘…'
+                    : '添一行新待办…'
+                  : '补充一条新待办（实时同步给所有人）…'
               }
               aria-label={isMemoMode ? '新增备忘录段落' : '新增待办事项'}
-              className="h-10"
+              className="text-[16px]"
             />
           </div>
           <Button
             type="submit"
-            variant="outline"
+            variant="secondary"
             size="default"
             seed={`add-btn:${sheet.seed}`}
             className="min-h-10"
@@ -1019,51 +988,21 @@ export function SheetCanvas({
         </div>
       )}
 
-      {/* Footer metadata */}
-      <footer className="mt-4 flex flex-wrap items-center justify-between gap-2 pt-2 font-hand text-xs text-ink-muted">
-        <span className="ll-num text-[11.5px]">
-          落纸 #{sheet.seed}
-          {isTornFromLeft ? ' · 已从左侧装订孔撕下' : ''}
-        </span>
-        <div className="flex items-center gap-2">
-          <span>
-            {editable
-              ? isMemoMode
-                ? '选中任意文字弹出样式工具栏 · 双击段落改字'
-                : '选中文字改任意样式 · 长按拖动排序 · 左滑撕除'
-              : '免登录实时协作落纸 · 勾选或盖章毫秒级回传'}
-          </span>
-          {bottomRightSticker && (
-            <StickerDecoration
-              name={bottomRightSticker.name}
-              seed={sheet.seed ^ 0x55aa}
-              size={42}
-            />
-          )}
-        </div>
-      </footer>
+      {bottomRightSticker && (
+        <footer className="mt-3 flex justify-end pt-1">
+          <StickerDecoration
+            name={bottomRightSticker.name}
+            seed={sheet.seed ^ 0x55aa}
+            size={40}
+          />
+        </footer>
+      )}
     </>
   );
 
   const renderStockSheet = () => {
-    // When torn off from the left spine (`isTornFromLeft`), even `lined` sheds its wire spiral binding
-    // and exposes its deeply jagged, pitted ripped-punch-hole left edge (`TornLeftPaperEdgeOverlay`)!
-    if (sheet.stock === 'lined' && !isTornFromLeft) {
-      return (
-        <Notebook
-          as="article"
-          binding="spiral"
-          side="start"
-          pages={2}
-          curl
-          tilt={0.15}
-          seed={sheet.seed}
-          className="ms-2 min-h-[24rem] pt-5 pe-4 pb-8 ps-12 sm:ms-3 sm:pe-7 sm:ps-14"
-        >
-          <NotebookPage className="relative">{sheetInnerBody}</NotebookPage>
-        </Notebook>
-      );
-    }
+    const topFastener = isTornFromTop ? false : ('binder-clip' as const);
+    const commonPadding = 'relative min-h-[24rem] px-4 pt-8 pb-8 sm:px-7 sm:pt-9';
 
     switch (sheet.stock) {
       case 'lined':
@@ -1071,15 +1010,16 @@ export function SheetCanvas({
           <Paper
             as="article"
             stock="paper"
-            rules="ruled"
+            rules="pad"
             edge={{ bottom: 'torn' }}
+            fastener={topFastener}
             shadow="lift"
             curl
-            tilt={0.22}
+            tilt={0.16}
             seed={sheet.seed}
-            className="relative min-h-[24rem] pt-6 pe-5 pb-8 ps-10 sm:pe-8 sm:ps-12"
+            className={commonPadding}
           >
-            <TornLeftPaperEdgeOverlay seed={sheet.seed} visible />
+            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1091,15 +1031,14 @@ export function SheetCanvas({
             stock="graph"
             rules="graph"
             edge={{ bottom: 'torn' }}
-            tape="both"
-            tapeKind="washi-stripes"
+            fastener={topFastener}
             shadow="lift"
             curl
-            tilt={-0.18}
+            tilt={-0.16}
             seed={sheet.seed}
-            className="relative min-h-[24rem] pt-7 pe-5 pb-9 ps-8 sm:pe-9 sm:ps-11"
+            className={commonPadding}
           >
-            <TornLeftPaperEdgeOverlay seed={sheet.seed} visible={isTornFromLeft} />
+            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1110,14 +1049,14 @@ export function SheetCanvas({
             as="article"
             stock="index-card"
             rules="dots"
-            fastener="clip"
-            fastenerTone="sky"
+            edge="cut"
+            fastener={topFastener}
             shadow="card"
-            tilt={0.2}
+            tilt={0.18}
             seed={sheet.seed}
-            className="relative min-h-[24rem] pt-8 pe-5 pb-9 ps-8 sm:pe-9 sm:ps-11"
+            className={commonPadding}
           >
-            <TornLeftPaperEdgeOverlay seed={sheet.seed} visible={isTornFromLeft} />
+            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1128,15 +1067,14 @@ export function SheetCanvas({
             as="article"
             stock="receipt"
             rules="none"
-            edge={{ top: 'zig', bottom: 'zig' }}
-            tape="top"
-            tapeKind="washi-dots"
+            edge={{ bottom: 'zig' }}
+            fastener={topFastener}
             shadow="slip"
-            tilt={-0.15}
+            tilt={-0.14}
             seed={sheet.seed}
-            className="relative mx-auto min-h-[24rem] max-w-xl py-9 pe-5 ps-8 font-type sm:pe-8 sm:ps-10"
+            className="relative mx-auto min-h-[24rem] max-w-xl px-4 py-8 font-type sm:px-7 sm:py-9"
           >
-            <TornLeftPaperEdgeOverlay seed={sheet.seed} visible={isTornFromLeft} />
+            <TornTopPaperEdgeOverlay seed={sheet.seed} visible={isTornFromTop} />
             {sheetInnerBody}
           </Paper>
         );
@@ -1148,13 +1086,11 @@ export function SheetCanvas({
             stock="kraft"
             rules="ruled-hand"
             edge="deckle"
-            tape="corner"
-            tapeKind="kraft"
             fastener="binder-clip"
             shadow="lift"
             tilt={0.14}
             seed={sheet.seed}
-            className="relative min-h-[24rem] pt-10 pe-5 pb-9 ps-8 sm:pe-9 sm:ps-11"
+            className={commonPadding}
           >
             {sheetInnerBody}
           </Paper>
@@ -1170,7 +1106,6 @@ export function SheetCanvas({
       onKeyUp={inspectDomSelection}
       className="relative mx-auto w-full min-w-0 max-w-2xl"
     >
-      {/* Floating Rich Selection Formatting Tooltip */}
       {editable && (
         <SelectionStyleTooltip
           selection={activeSelection}
@@ -1179,7 +1114,6 @@ export function SheetCanvas({
         />
       )}
 
-      {/* Top Strip: Stock Switcher + Checklist/Plain-Memo Mode Toggle */}
       {editable && showStockSwitcher && (
         <div className="mb-4 flex min-w-0 flex-wrap items-center justify-between gap-2">
           <Paper
@@ -1227,7 +1161,6 @@ export function SheetCanvas({
             </div>
           </Paper>
 
-          {/* Sheet Kind Switcher: Checklist vs Plain Memo (无 TodoList 普通备忘录) */}
           <Paper
             stock="paper"
             rules="none"
@@ -1264,22 +1197,8 @@ export function SheetCanvas({
         </div>
       )}
 
-      {/* Stubby Mascot + Left-Spine Rip Stage */}
-      <div className="relative pt-4">
-        {/* Ghost stationary spiral wire loops left behind on the desk during left-spine rip! */}
-        {tearingAnim && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-8 start-0 z-10 flex w-6 flex-col justify-around py-4"
-          >
-            {Array.from({ length: 10 }).map((_, idx) => (
-              <span
-                key={idx}
-                className="h-3 w-5 rounded-full border-2 border-ink/75 bg-transparent"
-              />
-            ))}
-          </div>
-        )}
+      <div className="relative pt-7">
+        {tearingAnim && <StationaryTopClipStub seed={sheet.seed} />}
 
         <div className={tearingAnim ? 'ts-tearing' : ''}>
           <Mascot
@@ -1290,20 +1209,15 @@ export function SheetCanvas({
                   ? 'halt'
                   : 'peek'
             }
-            size={58}
+            size={54}
             tier="hi"
             seed={`stubby:${sheet.seed}`}
-            className="pointer-events-none absolute -top-5 end-8 z-(--ll-z-prop) max-sm:end-4"
+            className="pointer-events-none absolute -top-5 end-5 z-(--ll-z-prop) max-sm:end-3"
           />
 
           {renderStockSheet()}
         </div>
       </div>
-
-      {/* Left-Spine Tear-Off Handle (`从本子左侧撕下`) */}
-      {editable && onRequestTearShare && sheet.stock !== 'confidential_kraft' && (
-        <LeftSpineTearPullHandle seed={sheet.seed} onTearFromLeft={onRequestTearShare} />
-      )}
     </div>
   );
 }

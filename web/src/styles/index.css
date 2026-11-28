@@ -87,8 +87,7 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background: rgba(26, 21, 16, 0.48);
-  backdrop-filter: blur(2px);
+  background: rgba(26, 21, 16, 0.54);
 }
 
 .SwipeableList {
@@ -134,21 +133,21 @@ dialog::backdrop {
   scroll-initial-target: nearest;
 }
 
-@keyframes ts-tear-from-left {
+@keyframes ts-tear-from-top {
   0% {
     transform: translate3d(0, 0, 0) rotate(0deg);
   }
-  35% {
-    transform: translate3d(12px, 2px, 0) rotate(1.4deg);
+  38% {
+    transform: translate3d(1px, 14px, 0) rotate(-0.75deg);
   }
   100% {
-    transform: translate3d(34px, 6px, 0) rotate(3.1deg);
+    transform: translate3d(3px, 34px, 0) rotate(-1.55deg);
   }
 }
 
 .ts-tearing {
-  transform-origin: left top;
-  animation: ts-tear-from-left 0.34s var(--ll-ease-settle) both;
+  transform-origin: center top;
+  animation: ts-tear-from-top 0.34s var(--ll-ease-settle) both;
 }
 
 .ts-todo-dragging {

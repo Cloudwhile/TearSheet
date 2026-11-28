@@ -399,10 +399,8 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
               className="mt-6 px-3.5 py-3.5 sm:px-5"
             >
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 font-hand text-xs text-ink-soft">
-                <span className="font-bold text-ink">
-                  木柄橡胶印章台（轻按即盖章并实时同步）：
-                </span>
-                <span>或点单行「盖章」精准落印</span>
+                <span className="font-bold text-ink">互动印章台</span>
+                <span>轻点即可盖章同步</span>
               </div>
               <div className="grid grid-cols-2 place-items-center gap-x-2 gap-y-1 pt-1 sm:flex sm:flex-wrap sm:items-end sm:justify-around">
                 <StampButton
@@ -461,10 +459,9 @@ export function CollabSheetPage({ shortId }: CollabSheetPageProps) {
               </div>
             </Paper>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 px-2 font-hand text-xs text-ink-soft">
-              <span>所有敏感信息已在机主端物理剥离，服务器永不保存明文</span>
+            <div className="mt-4 flex justify-end px-2 font-hand text-xs">
               <a href="/" className="font-bold text-ink underline">
-                我也要写一张落纸 →
+                打开我的落纸活页本 →
               </a>
             </div>
           </StampSurface>

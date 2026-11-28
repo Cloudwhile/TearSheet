@@ -32,8 +32,8 @@ import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 export type MobileTabView = 'binder' | 'sheet' | 'settings';
 type BinderFilterTab = 'all' | 'open' | 'memo' | 'private';
 
-const SHEET_CASCADE_HEIGHT_PX = 188;
-const PEEK_FAN_OPEN_EXTRA_PX = 124;
+const SHEET_CASCADE_HEIGHT_PX = 184;
+const PEEK_FAN_OPEN_EXTRA_PX = 120;
 
 interface MobileBinderWorkspaceProps {
   sheets: TearSheet[];
@@ -41,7 +41,6 @@ interface MobileBinderWorkspaceProps {
   mobileView: MobileTabView;
   settingsSubPage: SettingsSubPage;
   onChangeSettingsSubPage: (sub: SettingsSubPage) => void;
-  hasVaultAudit: boolean;
   tearingAnim: boolean;
   tearResetKey: number;
   statusBanner: string | null;
@@ -78,7 +77,6 @@ export function MobileBinderWorkspace({
   mobileView,
   settingsSubPage,
   onChangeSettingsSubPage,
-  hasVaultAudit,
   tearingAnim,
   tearResetKey,
   statusBanner,
@@ -144,7 +142,7 @@ export function MobileBinderWorkspace({
   );
 
   const scatterLayouts = useMemo(() => {
-    let accY = 6;
+    let accY = 12;
     return filteredSheets.map((s, idx) => {
       const sc = computeBinderSheetScatter(s.seed, idx);
       const baseTop = accY;
@@ -196,7 +194,7 @@ export function MobileBinderWorkspace({
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <Icon name="bell" size={17} className="shrink-0 animate-bounce text-red" />
             <span className="font-bold">
-              提醒：{al.title} 将在 {al.leadMinutes} 分钟内截止！
+              提醒：{al.title} 将在 {al.leadMinutes} 分钟内截止
             </span>
           </div>
           <div className="flex items-center gap-1.5">
@@ -255,58 +253,25 @@ export function MobileBinderWorkspace({
             rules="none"
             edge={{ bottom: 'torn' }}
             shadow="slip"
-            tilt={-0.12}
+            tilt={-0.1}
             seed="mobile-top-paper-bar"
             className="flex items-center justify-between gap-2 px-3.5 pt-2.5 pb-3"
           >
-            <TearSheetLogo variant="compact" subtitle="端侧脱敏 · 手绘活页夹" />
-            <div className="flex shrink-0 items-center gap-1">
-              <Button
-                type="button"
-                variant={searchOpen ? 'secondary' : 'ghost'}
-                size="icon-sm"
-                seed="m-btn-search-toggle"
-                onClick={() => {
-                  setSearchOpen((v) => !v);
-                  if (searchOpen) setBinderQuery('');
-                }}
-                aria-label={searchOpen ? '关闭活页搜索' : '搜索活页夹'}
-                className="size-9"
-              >
-                <Icon name={searchOpen ? 'x' : 'search'} size={17} />
-              </Button>
-
-              <Button
-                type="button"
-                variant="outline"
-                size="icon-sm"
-                seed="m-btn-privacy-entry"
-                onClick={() => {
-                  onChangeSettingsSubPage('inspector');
-                  onChangeView('settings');
-                }}
-                aria-label="打开设置页中的端侧脱敏透视台"
-                title="端侧脱敏透视台"
-                className="relative size-9"
-              >
-                <Icon name="shield-check" size={17} className="text-green" />
-                {hasVaultAudit && (
-                  <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-red" />
-                )}
-              </Button>
-
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                seed="m-btn-new-sheet"
-                onClick={onCreateBlankSheet}
-                aria-label="新建空白活页"
-                className="size-9"
-              >
-                <Icon name="plus" size={18} />
-              </Button>
-            </div>
+            <TearSheetLogo variant="compact" />
+            <Button
+              type="button"
+              variant={searchOpen ? 'secondary' : 'ghost'}
+              size="icon-sm"
+              seed="m-btn-search-toggle"
+              onClick={() => {
+                setSearchOpen((v) => !v);
+                if (searchOpen) setBinderQuery('');
+              }}
+              aria-label={searchOpen ? '关闭活页搜索' : '搜索活页夹'}
+              className="size-9"
+            >
+              <Icon name={searchOpen ? 'x' : 'search'} size={17} />
+            </Button>
           </Paper>
 
           <Paper
@@ -315,9 +280,9 @@ export function MobileBinderWorkspace({
             edge={{ bottom: 'torn' }}
             tape="top"
             shadow="paper"
-            tilt={0.18}
+            tilt={0.15}
             seed="mobile-capture-card"
-            className="px-3.5 pt-4 pb-3.5"
+            className="px-3.5 pt-4 pb-3"
           >
             {searchOpen ? (
               <search>
@@ -333,7 +298,7 @@ export function MobileBinderWorkspace({
                       setBinderQuery(e.target.value);
                       setPeekingId(null);
                     }}
-                    placeholder="输入关键词筛选下方散落活页…"
+                    placeholder="输入关键词筛选活页…"
                     aria-label="搜索活页夹"
                     className="text-[16px]"
                   />
@@ -346,7 +311,7 @@ export function MobileBinderWorkspace({
                     type="text"
                     value={quickText}
                     onChange={(e) => setQuickText(e.target.value)}
-                    placeholder="随手记一条待办，回车直接落纸…"
+                    placeholder="随手记一条待办，回车添入当前页…"
                     aria-label="随手速记待办"
                     className="text-[16px]"
                   />
@@ -357,8 +322,7 @@ export function MobileBinderWorkspace({
                       size="icon-sm"
                       seed="mobile-camera-btn"
                       onClick={onOpenCameraIngest}
-                      aria-label="拍照或选图剥离 EXIF 入纸"
-                      title="拍照 / 选图（抹除 EXIF + 离线中文 OCR）"
+                      aria-label="拍照或选择图片入纸"
                     >
                       <Icon name="camera" size={17} className="text-ink-soft" />
                     </InputGroupButton>
@@ -367,17 +331,17 @@ export function MobileBinderWorkspace({
               </form>
             )}
 
-            <div className="mt-2.5 grid grid-cols-3 gap-2 border-t border-dashed border-line-soft pt-2.5">
+            <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-dashed border-line-soft pt-2.5">
               <Button
                 type="button"
                 variant="secondary"
                 size="sm"
-                seed="home-btn-ingest"
-                onClick={onOpenComposer}
-                className="min-h-9.5 w-full justify-center px-2 text-sm"
+                seed="home-btn-checklist"
+                onClick={onCreateBlankSheet}
+                className="min-h-9 w-full justify-center px-2 text-sm"
               >
-                <Icon name="sparkles" size={15} />
-                乱序入纸
+                <Icon name="plus" size={15} />
+                新待办页
               </Button>
 
               <Button
@@ -386,22 +350,10 @@ export function MobileBinderWorkspace({
                 size="sm"
                 seed="home-btn-memo"
                 onClick={onCreatePlainMemoSheet}
-                className="min-h-9.5 w-full justify-center px-2 text-sm"
+                className="min-h-9 w-full justify-center px-2 text-sm"
               >
                 <Icon name="book-open" size={15} className="text-ink-you" />
                 新备忘录
-              </Button>
-
-              <Button
-                type="button"
-                variant="default"
-                size="sm"
-                seed="home-btn-tear"
-                onClick={onTriggerTearShare}
-                className="min-h-9.5 w-full justify-center px-2 text-sm"
-              >
-                <Icon name="scissors" size={15} />
-                撕下分享
               </Button>
             </div>
 
@@ -430,33 +382,24 @@ export function MobileBinderWorkspace({
             </Tabs>
           </Paper>
 
-          <div className="flex items-center justify-between px-1.5 text-xs text-ink-soft">
-            <span className="font-bold text-ink">
-              桌面活页叠放 · {filteredSheets.length} 张纸
-            </span>
-            <span>
-              {peekingId ? '再点抽起的纸页打开手写批注' : '点任意纸页抽起预览 · 再点展开整页'}
-            </span>
-          </div>
-
           {filteredSheets.length === 0 ? (
             <Paper
               stock="slip"
-              rules="ruled"
+              rules="pad"
               edge={{ bottom: 'torn' }}
               shadow="paper"
-              tilt={-0.6}
+              tilt={-0.4}
               seed="empty-binder-filter"
-              className="p-8 ps-12 text-center font-hand text-sm text-ink-soft"
+              className="p-8 text-center font-hand text-sm text-ink-soft"
             >
-              该分类下暂无匹配的落纸活页
+              该分类下暂无活页
             </Paper>
           ) : (
             <div
               role="list"
-              aria-label="自然散落叠加的打孔活页纸（轻点抽起预览，再点展开整页）"
+              aria-label="活页夹纸堆"
               style={{ height: `${cascadeHeightPx}px` }}
-              className="ts-binder-cascade"
+              className="ts-binder-cascade mt-1"
             >
               {filteredSheets.map((cardSheet, idx) => {
                 const isPeeking = peekingId === cardSheet.id;
@@ -472,7 +415,7 @@ export function MobileBinderWorkspace({
                 }
 
                 const sheetTransform = isPeeking
-                  ? `translate3d(0px, ${y}px, 0) scale(1.02) rotate(-0.28deg)`
+                  ? `translate3d(0px, ${y}px, 0) scale(1.015) rotate(-0.24deg)`
                   : `translate3d(${sc.offsetX}px, ${y}px, 0) rotate(${sc.angleDeg}deg)`;
 
                 return (
@@ -506,7 +449,7 @@ export function MobileBinderWorkspace({
       )}
 
       {mobileView === 'sheet' && (
-        <div className="flex min-w-0 flex-1 flex-col gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-2.5">
           <Paper
             as="header"
             stock="paper"
@@ -519,60 +462,44 @@ export function MobileBinderWorkspace({
           >
             <Button
               type="button"
-              variant="ghost"
-              size="sm"
-              seed="detail-back-binder"
-              onClick={() => onChangeView('binder')}
-              aria-label="返回落纸活页夹"
-              className="min-h-9 px-2.5 text-sm"
-            >
-              <Icon name="arrow-left" size={15} />
-              活页夹
-            </Button>
-
-            <span className="ll-num truncate font-hand text-xs text-ink-muted">
-              #{activeSheet.seed}
-              {activeSheet.shareMeta ? ` · 协作 v${activeSheet.shareMeta.rev}` : ''}
-            </span>
-
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              seed="detail-tear-btn"
-              onClick={onTriggerTearShare}
-              className="min-h-9 px-3 text-sm"
-            >
-              <Icon name="scissors" size={15} />
-              撕下分享
-            </Button>
-          </Paper>
-
-          <div className="grid grid-cols-2 gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="default"
-              seed="detail-open-composer"
-              onClick={onOpenComposer}
-              className="min-h-10 justify-center text-sm"
-            >
-              <Icon name="sparkles" size={16} />
-              乱序入纸
-            </Button>
-
-            <Button
-              type="button"
               variant={activeSheet.pinnedToWidget ? 'secondary' : 'outline'}
-              size="default"
+              size="sm"
               seed="detail-pin-widget"
               onClick={onTogglePinWidget}
-              className="min-h-10 justify-center text-sm"
+              className="min-h-9 px-2.5 text-xs sm:text-sm"
             >
-              <Icon name="pin" size={15} />
-              {activeSheet.pinnedToWidget ? '已钉桌面小组件' : '钉到安卓桌面'}
+              <Icon name="pin" size={14} />
+              {activeSheet.pinnedToWidget ? '已钉小组件' : '钉到桌面'}
             </Button>
-          </div>
+
+            <div className="flex items-center gap-1.5">
+              {sheets.length > 1 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  seed="detail-del-sheet"
+                  onClick={onDeleteActiveSheet}
+                  aria-label="删除当前活页"
+                  className="size-9 text-red"
+                >
+                  <Icon name="trash" size={15} />
+                </Button>
+              )}
+
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                seed="detail-tear-btn"
+                onClick={onTriggerTearShare}
+                className="min-h-9 px-3 text-sm"
+              >
+                <Icon name="scissors" size={15} />
+                撕下分享
+              </Button>
+            </div>
+          </Paper>
 
           <SheetCanvas
             sheet={activeSheet}
@@ -586,22 +513,6 @@ export function MobileBinderWorkspace({
             onRequestAddPhoto={onRequestAddPhoto}
             onUndoableDelete={onUndoableDelete}
           />
-
-          {sheets.length > 1 && (
-            <div className="flex justify-end pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                seed="detail-del-sheet"
-                onClick={onDeleteActiveSheet}
-                className="text-red"
-              >
-                <Icon name="trash" size={13} />
-                撕毁此张活页
-              </Button>
-            </div>
-          )}
         </div>
       )}
 
@@ -637,59 +548,59 @@ export function MobileBinderWorkspace({
           seed="mobile-pill-nav"
           className="grid grid-cols-4 items-center gap-1.5 px-3 pt-2.5 pb-[max(0.55rem,env(safe-area-inset-bottom))]"
         >
-        <button
-          type="button"
-          onClick={() => onChangeView('binder')}
-          aria-current={mobileView === 'binder' ? 'page' : undefined}
-          className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
-            mobileView === 'binder'
-              ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
-              : 'text-ink-soft hover:text-ink'
-          }`}
-        >
-          <Icon name="folder-open" size={18} />
-          <span>活页夹</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => onChangeView('binder')}
+            aria-current={mobileView === 'binder' ? 'page' : undefined}
+            className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
+              mobileView === 'binder'
+                ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
+                : 'text-ink-soft hover:text-ink'
+            }`}
+          >
+            <Icon name="folder-open" size={18} />
+            <span>活页夹</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => onChangeView('sheet')}
-          aria-current={mobileView === 'sheet' ? 'page' : undefined}
-          className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
-            mobileView === 'sheet'
-              ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
-              : 'text-ink-soft hover:text-ink'
-          }`}
-        >
-          <Icon name="file-text" size={18} />
-          <span>写活页</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => onChangeView('sheet')}
+            aria-current={mobileView === 'sheet' ? 'page' : undefined}
+            className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
+              mobileView === 'sheet'
+                ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
+                : 'text-ink-soft hover:text-ink'
+            }`}
+          >
+            <Icon name="file-text" size={18} />
+            <span>写活页</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={onOpenComposer}
-          className="inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs text-ink-soft transition-colors hover:text-ink"
-        >
-          <Icon name="sparkles" size={18} />
-          <span>乱序入纸</span>
-        </button>
+          <button
+            type="button"
+            onClick={onOpenComposer}
+            className="inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs text-ink-soft transition-colors hover:text-ink"
+          >
+            <Icon name="sparkles" size={18} />
+            <span>乱序入纸</span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => {
-            onChangeSettingsSubPage('hub');
-            onChangeView('settings');
-          }}
-          aria-current={mobileView === 'settings' ? 'page' : undefined}
-          className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
-            mobileView === 'settings'
-              ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
-              : 'text-ink-soft hover:text-ink'
-          }`}
-        >
-          <Icon name="settings" size={18} />
-          <span>设置</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => {
+              onChangeSettingsSubPage('hub');
+              onChangeView('settings');
+            }}
+            aria-current={mobileView === 'settings' ? 'page' : undefined}
+            className={`inline-flex min-h-11 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xs px-1 font-hand text-xs transition-colors ${
+              mobileView === 'settings'
+                ? 'bg-hi/80 font-bold text-ink underline decoration-marker decoration-2 underline-offset-2'
+                : 'text-ink-soft hover:text-ink'
+            }`}
+          >
+            <Icon name="settings" size={18} />
+            <span>设置</span>
+          </button>
         </Paper>
       </nav>
     </div>

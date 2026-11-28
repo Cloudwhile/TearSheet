@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Paper } from '@/components/ui/paper';
 import { Button } from '@/components/ui/button';
 import { Icon } from '@/components/ui/icon';
@@ -23,16 +23,23 @@ export function NativeModalDialog({
   maxWidthClass = 'max-w-lg',
 }: NativeModalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const [dialogShown, setDialogShown] = useState(false);
   const titleId = useId();
 
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
 
-    if (open && !dialog.open) {
-      dialog.showModal();
-    } else if (!open && dialog.open) {
-      dialog.close();
+    if (open) {
+      if (!dialog.open) {
+        dialog.showModal();
+      }
+      setDialogShown(true);
+    } else {
+      setDialogShown(false);
+      if (dialog.open) {
+        dialog.close();
+      }
     }
   }, [open]);
 
@@ -89,14 +96,14 @@ export function NativeModalDialog({
       {...({ closedby: closedBy } as React.DialogHTMLAttributes<HTMLDialogElement>)}
       className={`${maxWidthClass} w-[94vw] overflow-visible p-3 pt-5`}
     >
-      {open && (
+      {open && dialogShown && (
         <Paper
           stock="slip"
           rules="none"
           tilt={false}
           tape="top"
           tapeKind="masking"
-          edge={{ bottom: 'torn' }}
+          edge="cut"
           shadow="lift"
           seed={`dialog:${title}`}
           className="p-5 pb-7 text-ink sm:p-6 sm:pb-8"
