@@ -147,7 +147,8 @@ function readMarksFromDomElement(
   el: HTMLElement,
   inherited: RichMarkState,
 ): RichMarkState {
-  const next: RichMarkState = { ...inherited };
+  const next: RichMarkState =
+    el.getAttribute('data-ts-zws') === '1' ? {} : { ...inherited };
   const tag = el.tagName;
   if (tag === 'B' || tag === 'STRONG' || el.dataset.bold === '1') next.bold = true;
   if (tag === 'I' || tag === 'EM' || el.dataset.italic === '1') next.italic = true;
@@ -181,71 +182,106 @@ function renderSpansToEditorDom(
   spans: Span[],
   redactedVault: Map<string, Span>,
   multiline: boolean,
-): void {
+  typingAnchor?: { offset: number; marks: RichMarkState },
+): Text | null {
   redactedVault.clear();
   const frag = document.createDocumentFragment();
   let redactedSeq = 0;
   let lastCharWasNewline = false;
   let hasAnyContent = false;
   let prevWasRedactedOrStart = true;
+  let anchorZwsTextNode: Text | null = null;
 
-  for (const sp of spans) {
-    if (isRedactedSpan(sp)) {
-      if (prevWasRedactedOrStart) {
-        // Zero-width caret landing pad before leading/adjacent `contenteditable="false"` chips
-        frag.appendChild(document.createTextNode('\u200B'));
+  const appendSpanList = (list: Span[]) => {
+    for (const sp of list) {
+      if (isRedactedSpan(sp)) {
+        if (prevWasRedactedOrStart) {
+          // Zero-width caret landing pad before leading/adjacent `contenteditable="false"` chips
+          frag.appendChild(document.createTextNode('\u200B'));
+        }
+        const key = `red_${redactedSeq++}`;
+        redactedVault.set(key, { ...sp });
+        const chip = document.createElement('span');
+        chip.setAttribute('contenteditable', 'false');
+        chip.setAttribute('data-ts-redacted-key', key);
+        chip.className =
+          'mx-0.5 inline-flex items-center gap-1 rounded-xs bg-[#1c1815] px-1.5 py-0.5 align-baseline font-mono text-[11.5px] leading-5 font-medium text-[#f7f2e8] select-none';
+
+        const labelSpan = document.createElement('span');
+        labelSpan.textContent = '隐私胶带';
+        chip.appendChild(labelSpan);
+
+        if (sp.text) {
+          const peelBtn = document.createElement('button');
+          peelBtn.type = 'button';
+          peelBtn.setAttribute('data-ts-redacted-action', 'unredact');
+          peelBtn.setAttribute('data-ts-redacted-target', key);
+          peelBtn.title = '撕掉胶带恢复原文';
+          peelBtn.className =
+            'ms-0.5 cursor-pointer rounded-2xs bg-white/16 px-1 py-0 text-[10.5px] leading-4 font-sans text-[#fff9ed] hover:bg-white/28';
+          peelBtn.textContent = '撕掉';
+          chip.appendChild(peelBtn);
+        }
+
+        const delBtn = document.createElement('button');
+        delBtn.type = 'button';
+        delBtn.setAttribute('data-ts-redacted-action', 'delete');
+        delBtn.setAttribute('data-ts-redacted-target', key);
+        delBtn.title = '整块删除此胶带';
+        delBtn.setAttribute('aria-label', '删除隐私胶带');
+        delBtn.className =
+          'inline-flex size-4 cursor-pointer items-center justify-center rounded-2xs bg-white/12 text-[12px] leading-none text-[#ffb4a8] hover:bg-red hover:text-white';
+        delBtn.textContent = '×';
+        chip.appendChild(delBtn);
+
+        frag.appendChild(chip);
+        lastCharWasNewline = false;
+        hasAnyContent = true;
+        prevWasRedactedOrStart = true;
+        continue;
       }
-      const key = `red_${redactedSeq++}`;
-      redactedVault.set(key, { ...sp });
-      const chip = document.createElement('span');
-      chip.setAttribute('contenteditable', 'false');
-      chip.setAttribute('data-ts-redacted-key', key);
-      chip.className =
-        'mx-0.5 inline-flex items-center gap-1 rounded-xs bg-[#1c1815] px-1.5 py-0.5 align-baseline font-mono text-[11.5px] leading-5 font-medium text-[#f7f2e8] select-none';
 
-      const labelSpan = document.createElement('span');
-      labelSpan.textContent = '隐私胶带';
-      chip.appendChild(labelSpan);
-
-      if (sp.text) {
-        const peelBtn = document.createElement('button');
-        peelBtn.type = 'button';
-        peelBtn.setAttribute('data-ts-redacted-action', 'unredact');
-        peelBtn.setAttribute('data-ts-redacted-target', key);
-        peelBtn.title = '撕掉胶带恢复原文';
-        peelBtn.className =
-          'ms-0.5 cursor-pointer rounded-2xs bg-white/16 px-1 py-0 text-[10.5px] leading-4 font-sans text-[#fff9ed] hover:bg-white/28';
-        peelBtn.textContent = '撕掉';
-        chip.appendChild(peelBtn);
-      }
-
-      const delBtn = document.createElement('button');
-      delBtn.type = 'button';
-      delBtn.setAttribute('data-ts-redacted-action', 'delete');
-      delBtn.setAttribute('data-ts-redacted-target', key);
-      delBtn.title = '整块删除此胶带';
-      delBtn.setAttribute('aria-label', '删除隐私胶带');
-      delBtn.className =
-        'inline-flex size-4 cursor-pointer items-center justify-center rounded-2xs bg-white/12 text-[12px] leading-none text-[#ffb4a8] hover:bg-red hover:text-white';
-      delBtn.textContent = '×';
-      chip.appendChild(delBtn);
-
-      frag.appendChild(chip);
-      lastCharWasNewline = false;
+      const txt = sp.text ?? '';
+      if (!txt) continue;
+      const spanEl = document.createElement('span');
+      applyMarksToDomSpan(spanEl, extractMarksFromSpan(sp));
+      spanEl.textContent = txt;
+      frag.appendChild(spanEl);
+      lastCharWasNewline = txt.endsWith('\n');
       hasAnyContent = true;
-      prevWasRedactedOrStart = true;
-      continue;
+      prevWasRedactedOrStart = false;
     }
+  };
 
-    const txt = sp.text ?? '';
-    if (!txt) continue;
-    const spanEl = document.createElement('span');
-    applyMarksToDomSpan(spanEl, extractMarksFromSpan(sp));
-    spanEl.textContent = txt;
-    frag.appendChild(spanEl);
-    lastCharWasNewline = txt.endsWith('\n');
+  if (typingAnchor) {
+    const { before, after } = splitSpansAtLogicalOffset(spans, typingAnchor.offset);
+    appendSpanList(before);
+
+    // Insert typing anchor as a TOP-LEVEL direct child of `container` (never nested inside
+    // a preceding styled `<span>`) so untoggled/cancelled styles never leak or stack!
+    const anchor = document.createElement('span');
+    anchor.setAttribute('data-ts-zws', '1');
+    applyMarksToDomSpan(anchor, typingAnchor.marks);
+    if (!typingAnchor.marks.bold && !typingAnchor.marks.circled) {
+      anchor.style.fontWeight = '400';
+    }
+    if (!typingAnchor.marks.italic) {
+      anchor.style.fontStyle = 'normal';
+    }
+    if (!typingAnchor.marks.underline && !typingAnchor.marks.strikethrough) {
+      anchor.style.textDecoration = 'none';
+    }
+    const zwsNode = document.createTextNode('\u200B');
+    anchor.appendChild(zwsNode);
+    frag.appendChild(anchor);
+    anchorZwsTextNode = zwsNode;
+    lastCharWasNewline = false;
     hasAnyContent = true;
     prevWasRedactedOrStart = false;
+
+    appendSpanList(after);
+  } else {
+    appendSpanList(spans);
   }
 
   if (hasAnyContent && prevWasRedactedOrStart) {
@@ -261,6 +297,7 @@ function renderSpansToEditorDom(
 
   container.replaceChildren(frag);
   container.setAttribute('data-empty', hasAnyContent ? 'false' : 'true');
+  return anchorZwsTextNode;
 }
 
 function parseEditorDomToSpans(
@@ -667,6 +704,7 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
         let end = lastSelectionRef.current.end;
         let selectedText = '';
 
+        let zwsHost: HTMLElement | null = null;
         if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
           const r = sel.getRangeAt(0);
           const s = resolveDomBoundaryToLogicalOffset(
@@ -685,13 +723,24 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
           end = Math.max(s, e);
           lastSelectionRef.current = { start, end };
           selectedText = sel.toString().replace(/\u200B/g, '');
+          const startEl =
+            r.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (r.startContainer as HTMLElement)
+              : r.startContainer.parentElement;
+          const candidateZws = startEl?.closest<HTMLElement>('[data-ts-zws="1"]') ?? null;
+          if (candidateZws && el.contains(candidateZws)) {
+            zwsHost = candidateZws;
+          }
         }
 
         const isCollapsed = start === end;
-        const activeMarks =
-          isCollapsed && pendingMarksRef.current !== null
+        const activeMarks = isCollapsed
+          ? pendingMarksRef.current !== null
             ? pendingMarksRef.current
-            : inspectMarksAtLogicalRange(curSpans, start, end);
+            : zwsHost
+              ? readMarksFromDomElement(zwsHost, {})
+              : inspectMarksAtLogicalRange(curSpans, start, end)
+          : inspectMarksAtLogicalRange(curSpans, start, end);
 
         onSelectionOrMarksChange?.({
           blockId,
@@ -706,46 +755,36 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
     );
 
     const injectTypingAnchorAtCaret = useCallback(
-      (marks: RichMarkState) => {
+      (marks: RichMarkState, explicitCaretOffset?: number) => {
         const el = editorRef.current;
         if (!el) return;
-        // Remove any previous unused synthetic ZWS nodes first
-        el.querySelectorAll('[data-ts-zws="1"]').forEach((node) => {
-          const clean = (node.textContent ?? '').replace(/\u200B/g, '');
-          if (!clean) {
-            node.remove();
-          } else {
-            node.removeAttribute('data-ts-zws');
-          }
-        });
+        isComposingRef.current = false;
 
         const curSpans = parseEditorDomToSpans(el, redactedVaultRef.current, multiline);
         const caretOffset = Math.min(
-          lastSelectionRef.current.start,
+          Math.max(0, explicitCaretOffset ?? lastSelectionRef.current.start),
           totalLogicalLength(curSpans),
         );
-        renderSpansToEditorDom(el, curSpans, redactedVaultRef.current, multiline);
+        const zwsNode = renderSpansToEditorDom(
+          el,
+          curSpans,
+          redactedVaultRef.current,
+          multiline,
+          { offset: caretOffset, marks },
+        );
+        lastSelectionRef.current = { start: caretOffset, end: caretOffset };
 
-        const pos = locateDomBoundaryAtLogicalOffset(el, caretOffset, multiline);
-        const anchor = document.createElement('span');
-        anchor.setAttribute('data-ts-zws', '1');
-        applyMarksToDomSpan(anchor, marks);
-        const zwsNode = document.createTextNode('\u200B');
-        anchor.appendChild(zwsNode);
-
-        const range = document.createRange();
-        try {
-          range.setStart(pos.node, pos.offset);
-          range.collapse(true);
-          range.insertNode(anchor);
+        if (zwsNode) {
           const caretRange = document.createRange();
-          caretRange.setStart(zwsNode, 1);
-          caretRange.collapse(true);
-          const sel = window.getSelection();
-          sel?.removeAllRanges();
-          sel?.addRange(caretRange);
-        } catch {
-          // ignore
+          try {
+            caretRange.setStart(zwsNode, 1);
+            caretRange.collapse(true);
+            const sel = window.getSelection();
+            sel?.removeAllRanges();
+            sel?.addRange(caretRange);
+          } catch {
+            // ignore
+          }
         }
       },
       [multiline],
@@ -850,11 +889,12 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
           const nextMarks = applyPatchToMarkState(baseMarks, patch);
           pendingMarksRef.current = nextMarks;
           el.focus({ preventScroll: true });
-          injectTypingAnchorAtCaret(nextMarks);
+          injectTypingAnchorAtCaret(nextMarks, start);
           emitSelectionState(freshSpans);
           return;
         }
 
+        isComposingRef.current = false;
         pendingMarksRef.current = null;
         const { spans: patched, nextStart, nextEnd } = applyPatchToLogicalRange(
           freshSpans,
@@ -962,11 +1002,25 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
         );
         const prev = lastSelectionRef.current;
         if (s !== prev.start || e !== prev.end) {
-          // Clear pending typing marks if user explicitly moved caret to a different location
-          const inSyntheticZws =
-            r.startContainer.parentElement?.getAttribute('data-ts-zws') === '1';
-          if (!inSyntheticZws) {
+          // Clear pending typing marks if user explicitly moved caret outside the active typing anchor
+          const startEl =
+            r.startContainer.nodeType === Node.ELEMENT_NODE
+              ? (r.startContainer as HTMLElement)
+              : r.startContainer.parentElement;
+          const zwsHost = startEl?.closest<HTMLElement>('[data-ts-zws="1"]');
+          const inSyntheticZws = Boolean(zwsHost && el.contains(zwsHost));
+          if (!inSyntheticZws || s !== e) {
             pendingMarksRef.current = null;
+            if (!inSyntheticZws) {
+              el.querySelectorAll<HTMLElement>('[data-ts-zws="1"]').forEach((node) => {
+                const clean = (node.textContent ?? '').replace(/\u200B/g, '');
+                if (!clean) {
+                  node.remove();
+                } else {
+                  node.removeAttribute('data-ts-zws');
+                }
+              });
+            }
           }
         }
         emitSelectionState();
@@ -1011,6 +1065,28 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
         }
         const sel = window.getSelection();
         if (!sel || sel.rangeCount === 0 || !el.contains(sel.anchorNode)) return;
+        const anchorEl =
+          sel.anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (sel.anchorNode as HTMLElement)
+            : sel.anchorNode?.parentElement;
+        const emptyZwsEl = anchorEl?.closest<HTMLElement>('[data-ts-zws="1"]');
+        if (
+          inputType === 'deleteContentBackward' &&
+          sel.isCollapsed &&
+          emptyZwsEl &&
+          el.contains(emptyZwsEl) &&
+          (emptyZwsEl.textContent ?? '') === '\u200B'
+        ) {
+          const curLogical = resolveDomBoundaryToLogicalOffset(
+            el,
+            emptyZwsEl.parentNode ?? el,
+            Array.prototype.indexOf.call((emptyZwsEl.parentNode ?? el).childNodes, emptyZwsEl),
+            multiline,
+          );
+          emptyZwsEl.remove();
+          pendingMarksRef.current = null;
+          setDomLogicalSelection(el, curLogical, curLogical, multiline);
+        }
         const r = sel.getRangeAt(0);
         const s = resolveDomBoundaryToLogicalOffset(
           el,
@@ -1279,29 +1355,44 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
           const el = editorRef.current;
           if (!el) return;
 
-          // Insert plain text cleanly at current DOM selection preserving active typing marks
+          // Splice plain text at logical selection so pasted spans never nest inside outer styled spans
           const sel = window.getSelection();
           if (sel && sel.rangeCount > 0 && el.contains(sel.anchorNode)) {
             const range = sel.getRangeAt(0);
-            range.deleteContents();
+            const s = resolveDomBoundaryToLogicalOffset(
+              el,
+              range.startContainer,
+              range.startOffset,
+              multiline,
+            );
+            const end = resolveDomBoundaryToLogicalOffset(
+              el,
+              range.endContainer,
+              range.endOffset,
+              multiline,
+            );
+            const lo = Math.min(s, end);
+            const hi = Math.max(s, end);
+            const curSpans = parseEditorDomToSpans(el, redactedVaultRef.current, multiline);
             const activeMarks =
-              pendingMarksRef.current ??
-              inspectMarksAtLogicalRange(
-                latestSpansRef.current,
-                lastSelectionRef.current.start,
-                lastSelectionRef.current.start,
-              );
-            const node = document.createElement('span');
-            applyMarksToDomSpan(node, activeMarks);
-            node.textContent = sanitized;
-            range.insertNode(node);
-            const after = document.createRange();
-            after.setStartAfter(node);
-            after.collapse(true);
-            sel.removeAllRanges();
-            sel.addRange(after);
+              pendingMarksRef.current ?? inspectMarksAtLogicalRange(curSpans, lo, lo);
+            const remaining = deleteLogicalRange(curSpans, lo, hi);
+            const { before, after } = splitSpansAtLogicalOffset(remaining, lo);
+            const nextSpans = normalizeSpansCompact([
+              ...before,
+              applyMarksToText(sanitized, activeMarks),
+              ...after,
+            ]);
+            const nextCaret = lo + Array.from(sanitized).length;
             pendingMarksRef.current = null;
-            syncFromDomInput();
+            isInternalDomSyncRef.current = true;
+            latestSpansRef.current = nextSpans;
+            onChangeSpans(nextSpans);
+            renderSpansToEditorDom(el, nextSpans, redactedVaultRef.current, multiline);
+            setDomLogicalSelection(el, nextCaret, nextCaret, multiline);
+            lastSelectionRef.current = { start: nextCaret, end: nextCaret };
+            emitSelectionState(nextSpans);
+            ensureCaretVisibleAboveKeyboard(el);
           }
         }}
         onKeyDown={(e) => {
@@ -1312,6 +1403,25 @@ export const RichBlockEditor = forwardRef<RichBlockEditorHandle, RichBlockEditor
             nativeEv.keyCode === 229 ||
             (lastCompositionEndAtRef.current !== null &&
               Math.abs(nativeEv.timeStamp - lastCompositionEndAtRef.current) < 50);
+
+          if ((e.ctrlKey || e.metaKey) && !e.altKey && !imeActive) {
+            const lower = e.key.toLowerCase();
+            if (lower === 'b') {
+              e.preventDefault();
+              applyStylePatch({ toggleBold: true });
+              return;
+            }
+            if (lower === 'i') {
+              e.preventDefault();
+              applyStylePatch({ toggleItalic: true });
+              return;
+            }
+            if (lower === 'u') {
+              e.preventDefault();
+              applyStylePatch({ toggleUnderline: true });
+              return;
+            }
+          }
 
           if (e.key === 'Escape') {
             e.preventDefault();

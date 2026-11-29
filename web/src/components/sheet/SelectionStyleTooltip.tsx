@@ -389,7 +389,11 @@ export function SelectionStyleTooltip({
                           type="button"
                           data-tb-item="1"
                           aria-pressed={currentSize === sz.id}
-                          onClick={() => onApplyPatch({ fontSize: sz.id })}
+                          onClick={() =>
+                            onApplyPatch({
+                              fontSize: currentSize === sz.id ? 'normal' : sz.id,
+                            })
+                          }
                           className="min-h-8 min-w-10 cursor-pointer rounded-xs px-2.5 font-hand text-xs font-bold text-ink-soft transition-colors aria-[pressed=true]:bg-ink aria-[pressed=true]:text-paper"
                         >
                           {sz.label}
@@ -414,7 +418,8 @@ export function SelectionStyleTooltip({
                             aria-label={sw.label}
                             onClick={() =>
                               onApplyPatch({
-                                textColor: sw.color === '#2a2420' ? null : sw.color,
+                                textColor:
+                                  isSelected || sw.color === '#2a2420' ? null : sw.color,
                               })
                             }
                             style={{ backgroundColor: sw.color }}
