@@ -1,6 +1,6 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { InkProvider } from '@/lib/ink/react';
 import {
   applyPatchToLogicalRange,
@@ -11,8 +11,10 @@ import {
   splitSpansAtLogicalOffset,
 } from '@/lib/ink/spanRangeStyler';
 import { dispatchHardwareBack, registerBackHandler } from '@/lib/native/backNavigation';
+import { publishSheetToRelay } from '@/lib/relay/relayClient';
 import { SheetCanvas } from '@/components/sheet/SheetCanvas';
-import type { Span, TearSheet } from '@/types/sheet';
+import { StampImagePreviewDialog } from '@/components/sheet/StampImagePreviewDialog';
+import type { Span, StampMark, TearSheet } from '@/types/sheet';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
   true;
@@ -520,5 +522,290 @@ describe('Mobile Rich-Text Inline Editing, Gestures & Exit Loop', () => {
       chipDelBtn.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 4 }));
     });
     expect(latestSheet.blocks[1].spans).toEqual([{ kind: 'text', text: '门禁' }]);
+  });
+
+  it('does not stack or inherit cancelled styles when continuously typing and toggling styles on and off', () => {
+    let latestSheet: TearSheet = {
+      id: 'sheet_untoggle_1',
+      seed: 412,
+      title: '连续样式测试',
+      stock: 'lined',
+      sheetKind: 'checklist',
+      headerStamp: null,
+      blocks: [
+        {
+          id: 'todo_style_seq',
+          type: 'todo',
+          checked: false,
+          spans: [{ kind: 'text', text: '' }],
+        },
+      ],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const renderCanvas = () => {
+      act(() => {
+        if (!root) root = createRoot(host);
+        root.render(
+          <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+            <SheetCanvas
+              sheet={latestSheet}
+              mode="owner"
+              onUpdateSheet={(updater) => {
+                latestSheet = updater(latestSheet);
+                renderCanvas();
+              }}
+            />
+          </InkProvider>,
+        );
+      });
+    };
+
+    renderCanvas();
+
+    const blockEl = host.querySelector<HTMLElement>('[data-block-id="todo_style_seq"]')!;
+    act(() => {
+      blockEl.dispatchEvent(makePointerEvent('pointerdown', { pointerId: 1, clientX: 24, clientY: 24 }));
+      blockEl.dispatchEvent(makePointerEvent('pointerup', { pointerId: 1, clientX: 24, clientY: 24 }));
+    });
+
+    const getEditor = () => host.querySelector<HTMLDivElement>('[data-rich-editing="true"]')!;
+    const typeAtActiveCaret = (chars: string) => {
+      const editor = getEditor();
+      const sel = window.getSelection()!;
+      expect(sel.rangeCount).toBeGreaterThan(0);
+      const range = sel.getRangeAt(0);
+      expect(range.startContainer.nodeType).toBe(Node.TEXT_NODE);
+      const textNode = range.startContainer as Text;
+      const before = (textNode.nodeValue ?? '').slice(0, range.startOffset);
+      const after = (textNode.nodeValue ?? '').slice(range.startOffset);
+      textNode.nodeValue = `${before}${chars}${after}`;
+      const nextCaret = before.length + chars.length;
+      const nextRange = document.createRange();
+      nextRange.setStart(textNode, nextCaret);
+      nextRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(nextRange);
+      editor.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    const findToolbarBtn = (ariaLabel: string) =>
+      host.querySelector<HTMLButtonElement>(`[role="toolbar"] button[aria-label="${ariaLabel}"]`)!;
+
+    // 1. Enable Bold -> type "重点A"
+    act(() => {
+      findToolbarBtn('加粗').click();
+    });
+    expect(findToolbarBtn('加粗').getAttribute('aria-pressed')).toBe('true');
+    expect(getEditor().querySelector('[data-ts-zws="1"]')?.parentElement).toBe(getEditor());
+
+    act(() => {
+      typeAtActiveCaret('重点A');
+    });
+    expect(latestSheet.blocks[0].spans).toEqual([
+      { kind: 'text', text: '重点A', bold: true },
+    ]);
+
+    // 2. Cancel Bold -> typing anchor MUST be a top-level sibling (never nested inside bold span!) -> type "普通B"
+    act(() => {
+      findToolbarBtn('加粗').click();
+    });
+    expect(findToolbarBtn('加粗').getAttribute('aria-pressed')).toBe('false');
+    const plainAnchor = getEditor().querySelector<HTMLElement>('[data-ts-zws="1"]')!;
+    expect(plainAnchor).toBeTruthy();
+    expect(plainAnchor.parentElement).toBe(getEditor());
+    expect(plainAnchor.dataset.bold).toBeUndefined();
+
+    act(() => {
+      typeAtActiveCaret('普通B');
+    });
+    expect(latestSheet.blocks[0].spans).toEqual([
+      { kind: 'text', text: '重点A', bold: true },
+      { kind: 'text', text: '普通B' },
+    ]);
+
+    // 3. Enable Italic + Crimson Ink (#c2412d) + Large font -> type "红斜大C"
+    act(() => {
+      findToolbarBtn('斜体').click();
+      findToolbarBtn('字号与字色').click();
+    });
+    act(() => {
+      findToolbarBtn('朱砂批红').click();
+      const lgBtn = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button'),
+      ).find((b) => b.textContent?.trim() === '大')!;
+      lgBtn.click();
+    });
+    act(() => {
+      typeAtActiveCaret('红斜大C');
+    });
+
+    // 4. Untoggle Crimson Ink & Large font by tapping them again while keeping Italic -> type "仅斜D"
+    act(() => {
+      findToolbarBtn('朱砂批红').click();
+      const lgBtn = Array.from(
+        host.querySelectorAll<HTMLButtonElement>('[role="toolbar"] button'),
+      ).find((b) => b.textContent?.trim() === '大')!;
+      lgBtn.click();
+    });
+    act(() => {
+      typeAtActiveCaret('仅斜D');
+    });
+
+    // 5. Untoggle Italic -> type "收尾E" -> must be completely plain with zero stacked marks!
+    act(() => {
+      findToolbarBtn('斜体').click();
+    });
+    expect(findToolbarBtn('斜体').getAttribute('aria-pressed')).toBe('false');
+    act(() => {
+      typeAtActiveCaret('收尾E');
+    });
+
+    expect(latestSheet.blocks[0].spans).toEqual([
+      { kind: 'text', text: '重点A', bold: true },
+      { kind: 'text', text: '普通B' },
+      { kind: 'text', text: '红斜大C', italic: true, textColor: '#c2412d', fontSize: 'lg' },
+      { kind: 'text', text: '仅斜D', italic: true },
+      { kind: 'text', text: '收尾E' },
+    ]);
+  });
+
+  it('prevents two-finger touchmove and trackpad Ctrl+wheel from zooming the stamp preview popup window while zooming only the inner stamp image', () => {
+    const sampleStamp: StampMark = {
+      id: 'st_zoom_guard',
+      label: '核对无误',
+      by: '测试员',
+      inkColor: '#c2412d',
+      imageDataUrl:
+        'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=',
+      seedOffset: 1,
+      at: 1730000000000,
+    };
+
+    act(() => {
+      root = createRoot(host);
+      root.render(
+        <InkProvider tier="lo" grain={false} defs={false} textures={false}>
+          <StampImagePreviewDialog stamp={sampleStamp} onClose={() => {}} />
+        </InkProvider>,
+      );
+    });
+
+    const dialogEl = host.querySelector<HTMLDialogElement>('dialog')!;
+    const stageEl = host.querySelector<HTMLDivElement>('[data-stamp-zoom-stage="true"]')!;
+    const stampImg = stageEl.querySelector<HTMLImageElement>('img')!;
+    const headingEl = dialogEl.querySelector('h1')!;
+    expect(dialogEl.open).toBe(true);
+    expect(stageEl).toBeTruthy();
+    expect(stampImg.style.transform).toContain('scale(1)');
+
+    // 1. Two-finger touchmove on the popup header/card outside the stamp stage MUST be preventDefault'd and MUST NOT scale dialog or image
+    const twoFingerTouchMove = new Event('touchmove', { bubbles: true, cancelable: true });
+    Object.defineProperty(twoFingerTouchMove, 'touches', {
+      value: [
+        { clientX: 40, clientY: 40 },
+        { clientX: 180, clientY: 180 },
+      ],
+    });
+    act(() => {
+      headingEl.dispatchEvent(twoFingerTouchMove);
+    });
+    expect(twoFingerTouchMove.defaultPrevented).toBe(true);
+    expect(dialogEl.style.transform).toBe('');
+    expect(stampImg.style.transform).toContain('scale(1)');
+
+    // 2. Trackpad pinch (Ctrl+wheel) on the popup header/card outside the stamp stage MUST be preventDefault'd and MUST NOT scale dialog or image
+    const popupCtrlWheel = new WheelEvent('wheel', {
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: true,
+      deltaY: -80,
+    });
+    act(() => {
+      headingEl.dispatchEvent(popupCtrlWheel);
+    });
+    expect(popupCtrlWheel.defaultPrevented).toBe(true);
+    expect(dialogEl.style.transform).toBe('');
+    expect(stampImg.style.transform).toContain('scale(1)');
+
+    // 3. Two-finger pointer pinch strictly inside `data-stamp-zoom-stage` zooms ONLY the stamp `<img>`, leaving `<dialog>` unscaled
+    act(() => {
+      stageEl.dispatchEvent(
+        makePointerEvent('pointerdown', { pointerId: 11, clientX: 100, clientY: 100 }),
+      );
+      stageEl.dispatchEvent(
+        makePointerEvent('pointerdown', { pointerId: 12, clientX: 160, clientY: 100 }),
+      );
+      stageEl.dispatchEvent(
+        makePointerEvent('pointermove', { pointerId: 12, clientX: 220, clientY: 100 }),
+      );
+      stageEl.dispatchEvent(
+        makePointerEvent('pointerup', { pointerId: 12, clientX: 220, clientY: 100 }),
+      );
+      stageEl.dispatchEvent(
+        makePointerEvent('pointerup', { pointerId: 11, clientX: 100, clientY: 100 }),
+      );
+    });
+    expect(stampImg.style.transform).toContain('scale(2)');
+    expect(dialogEl.style.transform).toBe('');
+  });
+
+  it('uses 分享链接 (never 分享连接) across relay share link generation progress stages', async () => {
+    const sampleSheet: TearSheet = {
+      id: 's_link_wording',
+      seed: 77,
+      title: '文案校验便签',
+      stock: 'lined',
+      sheetKind: 'checklist',
+      headerStamp: null,
+      blocks: [{ id: 'b1', type: 'todo', checked: false, spans: [{ kind: 'text', text: '买橙子' }] }],
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const stages: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/v1/relay/sessions')) {
+        return new Response(
+          JSON.stringify({
+            shortId: 'abc1234',
+            uploadToken: 'up_tok',
+            ownerToken: 'own_tok',
+            allowGuestAppend: false,
+            expiresAt: Date.now() + 3600_000,
+            uploadAssetUrl: '/api/v1/relay/abc1234/assets',
+            commitSheetUrl: '/api/v1/relay/abc1234/sheet',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          shortId: 'abc1234',
+          shareUrl: 'https://example.com/s/abc1234',
+          rev: 1,
+          allowGuestAppend: false,
+          expiresAt: Date.now() + 3600_000,
+          sheet: sampleSheet,
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+
+    try {
+      await publishSheetToRelay({
+        sheet: sampleSheet,
+        ttlSeconds: 3600,
+        allowGuestAppend: false,
+        onProgress: (st) => stages.push(st),
+      });
+      expect(stages).toContain('正在准备分享链接…');
+      expect(stages).toContain('正在生成分享链接…');
+      expect(stages.join('|')).not.toContain('分享连接');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });
