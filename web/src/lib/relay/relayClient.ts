@@ -147,7 +147,7 @@ export async function publishSheetToRelay(params: PublishToRelayParams): Promise
 
   const apiBase = getApiBaseUrl();
   const cleanPassword = password?.trim() ?? '';
-  onProgress?.('正在准备分享连接…');
+  onProgress?.('正在准备分享链接…');
 
   const sessResp = await fetch(`${apiBase}/api/v1/relay/sessions`, {
     method: 'POST',
