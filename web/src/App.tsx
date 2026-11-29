@@ -38,8 +38,41 @@ export function App() {
     installGlobalHardwareBackBridge();
     applyWorkspaceAppearanceToDom(loadWorkspaceAppearance());
     const onPopState = () => setPathname(window.location.pathname);
+    const preventMultiTouchViewportZoom = (e: TouchEvent) => {
+      if (e.touches.length > 1 && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    const preventCtrlWheelZoom = (e: WheelEvent) => {
+      if (e.ctrlKey && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    const preventWebkitGestureZoom = (e: Event) => {
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+
     window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    document.addEventListener('touchmove', preventMultiTouchViewportZoom, {
+      passive: false,
+      capture: true,
+    });
+    document.addEventListener('wheel', preventCtrlWheelZoom, { passive: false });
+    document.addEventListener('gesturestart', preventWebkitGestureZoom, {
+      passive: false,
+    } as AddEventListenerOptions);
+    document.addEventListener('gesturechange', preventWebkitGestureZoom, {
+      passive: false,
+    } as AddEventListenerOptions);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      document.removeEventListener('touchmove', preventMultiTouchViewportZoom, true);
+      document.removeEventListener('wheel', preventCtrlWheelZoom);
+      document.removeEventListener('gesturestart', preventWebkitGestureZoom);
+      document.removeEventListener('gesturechange', preventWebkitGestureZoom);
+    };
   }, []);
 
   useEffect(() => {

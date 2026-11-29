@@ -31,8 +31,13 @@ export function StampImagePreviewDialog({
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [savedNotice, setSavedNotice] = useState(false);
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const attachStageRef = useCallback((node: HTMLDivElement | null) => {
+    stageRef.current = node;
+    setStageEl(node);
+  }, []);
   const scaleRef = useRef(1);
   scaleRef.current = scale;
   const offsetRef = useRef(offset);
@@ -79,10 +84,14 @@ export function StampImagePreviewDialog({
     [clampPan],
   );
 
-  // Intercept trackpad/Ctrl+wheel & Safari gesture events so page/app viewport never zooms
   useEffect(() => {
-    const el = stageRef.current;
-    if (!el || !stamp?.imageDataUrl) return;
+    resetTransform();
+    setSavedNotice(false);
+  }, [resetTransform, stamp?.id, stamp?.imageDataUrl]);
+
+  // Intercept trackpad/Ctrl+wheel & Safari gesture events strictly inside the stamp image stage
+  useEffect(() => {
+    if (!stageEl || !stamp?.imageDataUrl) return;
 
     const onWheel = (ev: WheelEvent) => {
       ev.preventDefault();
@@ -95,18 +104,23 @@ export function StampImagePreviewDialog({
 
     const preventNativeGesture = (ev: Event) => {
       ev.preventDefault();
+      ev.stopPropagation();
     };
 
-    el.addEventListener('wheel', onWheel, { passive: false });
-    el.addEventListener('gesturestart', preventNativeGesture, { passive: false } as AddEventListenerOptions);
-    el.addEventListener('gesturechange', preventNativeGesture, { passive: false } as AddEventListenerOptions);
+    stageEl.addEventListener('wheel', onWheel, { passive: false });
+    stageEl.addEventListener('gesturestart', preventNativeGesture, {
+      passive: false,
+    } as AddEventListenerOptions);
+    stageEl.addEventListener('gesturechange', preventNativeGesture, {
+      passive: false,
+    } as AddEventListenerOptions);
 
     return () => {
-      el.removeEventListener('wheel', onWheel);
-      el.removeEventListener('gesturestart', preventNativeGesture);
-      el.removeEventListener('gesturechange', preventNativeGesture);
+      stageEl.removeEventListener('wheel', onWheel);
+      stageEl.removeEventListener('gesturestart', preventNativeGesture);
+      stageEl.removeEventListener('gesturechange', preventNativeGesture);
     };
-  }, [clampPan, stamp?.imageDataUrl]);
+  }, [clampPan, stageEl, stamp?.imageDataUrl]);
 
   const measurePairDistance = (): number => {
     const pts = Array.from(pointersRef.current.values());
@@ -115,6 +129,7 @@ export function StampImagePreviewDialog({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -239,21 +254,23 @@ export function StampImagePreviewDialog({
       maxWidthClass="max-w-md"
     >
       {stamp?.imageDataUrl && (
-        <div className="space-y-3.5">
+        <div className="touch-none space-y-3.5 select-none">
           <Paper
             stock="photo"
             rules="none"
             shadow="card"
             tilt={false}
             seed={`stamp-preview:${stamp.id}`}
-            className="flex flex-col items-center justify-center p-3.5"
+            className="flex touch-none flex-col items-center justify-center p-3.5 select-none"
           >
             <div
-              ref={stageRef}
+              ref={attachStageRef}
+              data-stamp-zoom-stage="true"
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
               onPointerUp={(e) => handlePointerUpOrCancel(e, true)}
               onPointerCancel={(e) => handlePointerUpOrCancel(e, false)}
+              onLostPointerCapture={(e) => handlePointerUpOrCancel(e, false)}
               style={{
                 borderColor: inkColor,
                 backgroundColor: `color-mix(in oklab, ${inkColor} 6%, #fffdf8)`,

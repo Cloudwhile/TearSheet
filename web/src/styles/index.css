@@ -34,6 +34,7 @@ html {
   scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   font-family: var(--font-hand);
   overflow-x: clip;
+  touch-action: pan-x pan-y;
 }
 
 body {
@@ -43,6 +44,7 @@ body {
   font-size-adjust: from-font;
   overflow-wrap: break-word;
   overflow-x: clip;
+  touch-action: pan-x pan-y;
 }
 
 button,
@@ -103,6 +105,7 @@ video {
 
 dialog:modal {
   overscroll-behavior: contain;
+  touch-action: pan-y;
   border: none;
   outline: none;
   padding: 0;
@@ -117,6 +120,7 @@ dialog:modal {
 dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
+  touch-action: none;
   background: rgba(26, 21, 16, 0.54);
 }
 

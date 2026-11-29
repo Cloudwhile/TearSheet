@@ -32,13 +32,22 @@ export function NativeModalDialog({
 
     if (open) {
       if (!dialog.open) {
-        dialog.showModal();
+        if (typeof dialog.showModal === 'function') {
+          dialog.showModal();
+        } else {
+          dialog.setAttribute('open', '');
+        }
       }
       setDialogShown(true);
     } else {
       setDialogShown(false);
       if (dialog.open) {
-        dialog.close();
+        if (typeof dialog.close === 'function') {
+          dialog.close();
+        } else {
+          dialog.removeAttribute('open');
+          dialog.dispatchEvent(new Event('close'));
+        }
       }
     }
   }, [open]);
@@ -52,6 +61,31 @@ export function NativeModalDialog({
       onClose();
     };
     dialog.addEventListener('close', handleClose);
+
+    // Block multi-touch pinch, trackpad Ctrl+wheel, and WebKit gesture zoom from magnifying the dialog popup itself
+    const preventMultiTouchZoom = (e: TouchEvent) => {
+      if (e.touches.length > 1 && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    const preventTrackpadPinch = (e: WheelEvent) => {
+      if (e.ctrlKey && e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    const preventWebkitGesture = (e: Event) => {
+      if (e.cancelable) {
+        e.preventDefault();
+      }
+    };
+    dialog.addEventListener('touchmove', preventMultiTouchZoom, { passive: false });
+    dialog.addEventListener('wheel', preventTrackpadPinch, { passive: false });
+    dialog.addEventListener('gesturestart', preventWebkitGesture, {
+      passive: false,
+    } as AddEventListenerOptions);
+    dialog.addEventListener('gesturechange', preventWebkitGesture, {
+      passive: false,
+    } as AddEventListenerOptions);
 
     // Fallback for browsers without native HTMLDialogElement.prototype.closedBy support
     let cleanupBackdropFallback: (() => void) | undefined;
@@ -67,10 +101,14 @@ export function NativeModalDialog({
         );
       };
       const onPointerDown = (e: PointerEvent) => {
+        if (!e.isPrimary) {
+          pressedOutside = false;
+          return;
+        }
         pressedOutside = e.target === dialog && isOutside(e);
       };
       const onPointerUp = (e: PointerEvent) => {
-        if (pressedOutside && e.target === dialog && isOutside(e)) {
+        if (e.isPrimary && pressedOutside && e.target === dialog && isOutside(e)) {
           dialog.close();
         }
         pressedOutside = false;
@@ -85,6 +123,10 @@ export function NativeModalDialog({
 
     return () => {
       dialog.removeEventListener('close', handleClose);
+      dialog.removeEventListener('touchmove', preventMultiTouchZoom);
+      dialog.removeEventListener('wheel', preventTrackpadPinch);
+      dialog.removeEventListener('gesturestart', preventWebkitGesture);
+      dialog.removeEventListener('gesturechange', preventWebkitGesture);
       cleanupBackdropFallback?.();
     };
   }, [closedBy, onClose]);
@@ -94,7 +136,7 @@ export function NativeModalDialog({
       ref={dialogRef}
       aria-labelledby={titleId}
       {...({ closedby: closedBy } as React.DialogHTMLAttributes<HTMLDialogElement>)}
-      className={`${maxWidthClass} w-[94vw] overflow-visible p-2.5 pt-4 sm:p-3 sm:pt-5`}
+      className={`${maxWidthClass} w-[94vw] overflow-hidden p-2.5 pt-4 sm:p-3 sm:pt-5`}
     >
       {open && dialogShown && (
         <Paper
