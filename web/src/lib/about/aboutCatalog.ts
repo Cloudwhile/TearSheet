@@ -1,4 +1,4 @@
-export const APP_VERSION = '0.1.0-alpha.6';
+export const APP_VERSION = '0.1.0-alpha.7';
 export const APP_LICENSE = 'AGPL-3.0-only';
 export const GITHUB_REPO_SLUG = 'Cloudwhile/TearSheet';
 export const GITHUB_REPO_URL = `https://github.com/${GITHUB_REPO_SLUG}`;
