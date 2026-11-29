@@ -122,12 +122,7 @@ public class MainActivity extends BridgeActivity {
             webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
             webView.setVerticalScrollBarEnabled(false);
             webView.setHorizontalScrollBarEnabled(false);
-            android.webkit.WebSettings ws = webView.getSettings();
-            if (ws != null) {
-                ws.setSupportZoom(false);
-                ws.setBuiltInZoomControls(false);
-                ws.setDisplayZoomControls(false);
-            }
+            lockWebViewZoom(webView);
             webView.addJavascriptInterface(new SelectionMenuBridge(), "__tsSelectionBridge");
         }
 
@@ -157,11 +152,24 @@ public class MainActivity extends BridgeActivity {
         return super.onGenericMotionEvent(event);
     }
 
+    private void lockWebViewZoom(WebView webView) {
+        if (webView == null) return;
+        android.webkit.WebSettings ws = webView.getSettings();
+        if (ws != null) {
+            ws.setSupportZoom(false);
+            ws.setBuiltInZoomControls(false);
+            ws.setDisplayZoomControls(false);
+        }
+    }
+
     @Override
     public void onResume() {
         super.onResume();
         if (hardwareBackCallback != null) {
             hardwareBackCallback.setEnabled(true);
+        }
+        if (getBridge() != null) {
+            lockWebViewZoom(getBridge().getWebView());
         }
         ApkUpdateManager.onHostResume(this);
     }
